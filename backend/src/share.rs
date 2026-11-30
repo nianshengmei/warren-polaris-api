@@ -182,7 +182,7 @@ pub fn start(host: &str, want_port: u16, root: &str, fallback: bool) -> Result<V
         "host": bind_host,
         "port": port,
         "ip": local_ip(),
-        "root": root_path.to_string(),
+        "root": root_path.display().to_string(),
     }))
 }
 
@@ -214,7 +214,7 @@ pub fn status() -> Value {
         "host": st.host.lock().unwrap_or_else(|e| e.into_inner()).clone(),
         "port": st.port.load(Ordering::SeqCst),
         "ip": local_ip(),
-        "root": root.to_string(),
+        "root": root.display().to_string(),
         "inbox": count_inbox(&root),
     })
 }
