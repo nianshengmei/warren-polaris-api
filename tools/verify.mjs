@@ -9,7 +9,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const VERSION = '1.1.5';
+const VERSION = '1.2.0';
 let pass = 0;
 function ok(name, fn) { fn(); pass++; console.log('  ok  ' + name); }
 function read(p) { return fs.readFileSync(path.join(root, p), 'utf8'); }
@@ -1271,6 +1271,54 @@ ok('局域网分享设计文档在', () => {
   assert(d.length > 8000, 'design-lan-share.md 太短，可能没写完');
   assert(d.indexOf('单写者 + 签名 + 单调 seq') > 0, '名单一致性口径要写进去');
   assert(d.indexOf('哑管道') > 0, 'Rust/UI 分工要写明');
+});
+
+/* ---------- 1.2.0 分享界面层 ----------
+ * 这几条都是「踩过才知道」的：脚本顺序错了按钮点不动，fetch 写错会被 mixed content 拦，
+ * 分享码里带口令等于把口令发到群里。 */
+ok('lan-page.js 必须在 app.js 之前加载', () => {
+  const html = read('ui/index.html');
+  const iPage = html.indexOf('lan-page.js');
+  const iApp = html.indexOf('./app.js');
+  assert(iPage > 0, 'index.html 要加载 lan-page.js');
+  assert(iPage < iApp, 'lan-page.js 必须排在 app.js 之前：app.js 在 await DBX.ready 的微任务里就绑按钮，晚一步就永远绑不上');
+  assert(/id="lanBtn"/.test(html), '顶栏要有「共享」入口');
+});
+
+ok('分享界面不直接 fetch 局域网地址', () => {
+  const lp = read('ui/lan-page.js');
+  /* 宿主若是 https origin，UI 自己的 fetch('http://…') 会被 mixed content 拦；
+     file:// 又会撞 CORS。所有出站请求必须走 sidecar 的 reqwest。 */
+  assert(!/fetch\(\s*['"`]http:\/\//.test(lp), '不能直接 fetch http:// 地址，要走 http/request');
+  assert(/call\('http\/request'/.test(lp), '局域网请求走 sidecar 的 http/request');
+  assert(/function httpJson/.test(lp), '要有一层统一的 httpJson 封装');
+});
+
+ok('分享码里不能带口令', () => {
+  const lp = read('ui/lan-page.js');
+  const codes = lp.match(/wpa:\/\/[^;]*/g) || [];
+  assert(codes.length >= 1, '要能生成 wpa:// 分享码');
+  codes.forEach((c) => {
+    assert(c.indexOf('pass') < 0 && c.indexOf('S.share.pass') < 0,
+      '分享码里不能拼口令（它会被转发到群里）');
+  });
+  assert(/口令要另外告诉对方/.test(lp), '界面上要明说口令单独告诉');
+});
+
+ok('接收方必须验名单签名', () => {
+  const lp = read('ui/lan-page.js');
+  assert(/SG\.openPair/.test(lp), '用口令解开配对容器');
+  assert(/SG\.verifyJson\(owner\.publicJwk/.test(lp), '用名单里的 owner 公钥验名单签名');
+  assert(/okSig/.test(lp) && /可能被改过/.test(lp), '验不过要明确拒绝');
+  /* 打不开就报口令错，不能把"口令错"和"数据坏"混成一句连接失败 */
+  assert(/口令不对/.test(lp), '口令错要说口令错');
+});
+
+ok('P1 不假装接收提交', () => {
+  const lp = read('ui/lan-page.js');
+  /* 这一版还没有版本和锁；收到提交必须明确回 501，不能悄悄丢进 inbox 让人以为成功了 */
+  assert(/E_NOT_IMPLEMENTED/.test(lp), '未实现功能要回明确错误码');
+  assert(/share\/resolve/.test(lp), '处理完要回结果并清 inbox');
 });
 
 console.log('\n' + pass + ' checks passed');

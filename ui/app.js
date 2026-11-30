@@ -3000,6 +3000,19 @@ async function initApi(){
     };
     paintMockBtn(window.POLARIS_MOCKPAGE.isOpen ? window.POLARIS_MOCKPAGE.isOpen() : false);
   }
+  /* 局域网共享：面板自己管全部状态，这里只把「怎么调 sidecar」「当前挂了哪些文件」给它。 */
+  if(window.POLARIS_LANPAGE){
+    window.POLARIS_LANPAGE.init({
+      invoke: function(m,p){ return DBX.invoke(m,p||{}); },
+      files: function(){ return DOCS.files||[]; }
+    });
+    const lb=$('#lanBtn');
+    if(lb) lb.onclick=function(){
+      const on=window.POLARIS_LANPAGE.toggle();
+      lb.classList.toggle('is-on', !!on);
+      lb.setAttribute('aria-pressed', on?'true':'false');
+    };
+  }
   const main=$('#main'); if(main) main.classList.toggle('collapsed',ui.sideCollapsed);
   applyLayout();
   applyProxyBtn();
