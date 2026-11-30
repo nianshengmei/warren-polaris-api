@@ -459,6 +459,13 @@
     paintLog();
   }
 
+  /* 开/关都要通知外面：顶栏「◎ MOCK」的选中态靠它同步。
+   * 面板会被不止一个地方关掉（顶栏再点一次、右上 ✕、新建流程里主动收起），
+   * 所以状态只认这里，不让调用方各自记一份。 */
+  function notify(on) {
+    try { if (typeof deps.onState === 'function') deps.onState(!!on); } catch (e) { }
+  }
+
   /* ---------------- 对外 ---------------- */
   function open() {
     ensurePanel();
@@ -469,11 +476,14 @@
     /* 打开时顺手问一次状态：服务可能是上一次会话开的（实际上不会，工作台关了就停） */
     poll();
     startPolling();
+    notify(true);
   }
 
   function close() {
+    if (!S.open) { notify(false); return; }
     S.open = false;
     if (S.panel) S.panel.classList.remove('on');
+    notify(false);
   }
 
   function toggle() {
@@ -485,6 +495,7 @@
     deps.invoke = d.invoke;
     deps.files = d.files;
     deps.newMock = d.newMock || null;
+    deps.onState = d.onState || null;
     collect();
     startPolling();
   }

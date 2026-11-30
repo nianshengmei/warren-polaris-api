@@ -2894,15 +2894,63 @@ async function initApi(){
     window.POLARIS_MOCKPAGE.init({
       invoke: function(m,p){ return DBX.invoke(m,p||{}); },
       files: function(){ return DOCS.files||[]; },
-      newMock: newMockFlow
+      newMock: newMockFlow,
+      /* 面板开/关（不论从哪关的）都同步顶栏按钮的选中态 */
+      onState: function(on){ paintMockBtn(on); }
     });
     const mb=$('#mockBtn');
-    if(mb) mb.onclick=function(){ window.POLARIS_MOCKPAGE.toggle(); renderSidebar(); };
+    if(mb) mb.onclick=function(){
+      const on=window.POLARIS_MOCKPAGE.toggle();
+      paintMockBtn(on);
+      mockTip(on ? 'MOCK 管理页已打开 · 再点一次收起（服务继续在后台跑）'
+                 : '管理页已收起 · mock 服务仍在后台跑');
+      renderSidebar();
+    };
+    paintMockBtn(window.POLARIS_MOCKPAGE.isOpen ? window.POLARIS_MOCKPAGE.isOpen() : false);
   }
   const main=$('#main'); if(main) main.classList.toggle('collapsed',ui.sideCollapsed);
   applyLayout();
   applyProxyBtn();
   renderAll();
+}
+
+/* ---------- 顶栏「◎ MOCK」的选中态 + 一次性提示 ----------
+ * 管理页是覆盖层，开起来没有别的可见痕迹：按钮跟没开一样，用户不知道还能再点
+ * 一次收起，很容易以为它是个「一按到底」的开关。两件事：
+ * ① 开着时按钮常亮（.is-on），面板从任何入口关掉都会清掉；
+ * ② 点的当下在按钮下方冒一句提示，约 1.5s 淡出——只提示，不接管点击和焦点。 */
+function paintMockBtn(on){
+  const mb=$('#mockBtn'); if(!mb) return;
+  mb.classList.toggle('is-on', !!on);
+  mb.setAttribute('aria-pressed', on?'true':'false');
+  mb.title = on
+    ? 'MOCK 管理页已打开：再点一次收起（mock 服务继续在后台跑）'
+    : 'MOCK 服务：把 .http.mock 变成前端/同事能访问的接口';
+}
+
+let _mockTipTimer=0;
+function mockTip(text){
+  const mb=$('#mockBtn'); if(!mb || !text) return;
+  /* 挂在 .pa-root 里而不是 body：主题变量（--surface-2 / --ink）都定义在它上面。
+   * 注意 $ 的作用域就是 #root —— 要拿容器本身必须用 getElementById，
+   * 写 $('#root') 是在 #root 里面再找一个 id=root，永远是 null。 */
+  const rootEl=document.getElementById('root') || document.body;
+  let tip=document.getElementById('mockTip');
+  if(!tip){
+    tip=el('div','pa-mock-tip'); tip.id='mockTip'; tip.setAttribute('role','status');
+    rootEl.appendChild(tip);
+  }
+  tip.textContent=text;
+  /* fixed 定位在这个容器里（.pa-root 有 container-type，会成为 fixed 的包含块），
+   * 所以按容器 rect 换算，而不是按视口。 */
+  const r=mb.getBoundingClientRect(), rr=rootEl.getBoundingClientRect();
+  tip.style.top=Math.round(r.bottom-rr.top+6)+'px';
+  tip.style.right=Math.max(8, Math.round(rr.right-r.right))+'px';
+  tip.classList.remove('show');
+  void tip.offsetWidth;              /* 强制回流：连着点两次也能重播淡入 */
+  tip.classList.add('show');
+  clearTimeout(_mockTipTimer);
+  _mockTipTimer=setTimeout(function(){ tip.classList.remove('show'); }, 1500);
 }
 
 /* ===================== v0.3.0：供 http-workspace.js 使用的最小接口 =====================

@@ -64,6 +64,14 @@
 /* 禁发头提示：代理按钮脉动引导开代理 */
 .pa-root .top-act.pulse-hint{animation:relayPulse 1.2s ease-in-out 2;border-color:var(--warn);color:var(--warn)}
 @keyframes relayPulse{0%,100%{transform:scale(1);box-shadow:none}50%{transform:scale(1.06);box-shadow:0 0 0 4px rgba(245,158,11,.22)}}
+/* MOCK 管理页开着时按钮保持「按下」态：不亮的话，用户看不出它还能再点一次收起。
+   面板从任何入口关掉（顶栏、面板右上 ✕、新建流程自动收起）都会清掉这个类。 */
+.pa-root .top-act.is-on{color:var(--mock,#a371f7);border-color:rgba(163,113,247,.62);background:rgba(163,113,247,.16);box-shadow:0 0 0 1px rgba(163,113,247,.2),0 0 16px -6px rgba(163,113,247,.85)}
+.pa-root .top-act.is-on:hover{color:var(--mock,#a371f7);background:rgba(163,113,247,.26);border-color:var(--mock,#a371f7)}
+/* 点「◎ MOCK」当下冒出的一句话：1.5s 自己淡出。
+   pointer-events:none —— 只做提示，不接点击，也不抢焦点，用户正在敲的输入不受影响。 */
+.pa-mock-tip{position:fixed;z-index:120;pointer-events:none;max-width:280px;padding:7px 10px;border-radius:6px;font-size:11px;line-height:1.55;letter-spacing:.01em;color:var(--ink,#d8dae2);background:var(--surface-2,#252830);border:1px solid rgba(163,113,247,.55);box-shadow:0 14px 30px -14px rgba(0,0,0,.85);opacity:0;transform:translateY(-4px);transition:opacity .16s ease,transform .16s ease}
+.pa-mock-tip.show{opacity:1;transform:translateY(0)}
 .pa-root .hint{font-size:10.5px;color:var(--dimmer);letter-spacing:.04em;display:flex;gap:14px}
 .pa-root .hint kbd{font-family:var(--mono);background:var(--surface-2);border:1px solid var(--line);border-radius:4px;padding:1px 6px;color:var(--dim);font-size:10px}
 

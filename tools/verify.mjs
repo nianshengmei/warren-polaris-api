@@ -9,7 +9,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const VERSION = '1.1.2';
+const VERSION = '1.1.3';
 let pass = 0;
 function ok(name, fn) { fn(); pass++; console.log('  ok  ' + name); }
 function read(p) { return fs.readFileSync(path.join(root, p), 'utf8'); }
@@ -1120,6 +1120,26 @@ ok('mock：tabbar 的「+」能开草稿，保存时才决定落到哪个 collec
   assert(/openDraft: openDraft/.test(ed), 'openDraft 要导出');
   assert(/S\.mode === 'mock'\) return await saveNewMockFile/.test(ed),
     'mock 草稿的保存要走 collection 对话框，不能弹系统另存为');
+});
+
+ok('mock：顶栏按钮开着时常亮，再点一次收起（状态只有一个来源）', () => {
+  const app = read('ui/app.js');
+  assert(/function paintMockBtn/.test(app), '选中态要有统一的绘制函数');
+  assert(/mb\.classList\.toggle\('is-on', !!on\)/.test(app), '选中要落到 .is-on 上，CSS 才有得可写');
+  assert(/onState: function\(on\)\{ paintMockBtn\(on\); \}/.test(app),
+    '面板自己关掉时（✕ / 新建流程主动收起）也要同步按钮，不能各自记一份');
+  const panel = read('ui/mock-panel.js');
+  assert(/function notify\(on\)/.test(panel) && /deps\.onState = d\.onState/.test(panel),
+    'open/close 都要回调 onState');
+  const css = read('ui/app.css');
+  assert(/\.top-act\.is-on\{/.test(css), '.top-act.is-on 要有可见的高亮样式');
+  /* 提示层只是提示：接了点击就会挡掉下面那层，用户正在敲的东西都可能被吃 */
+  assert(/\.pa-mock-tip\{[^}]*pointer-events:none/.test(css), '提示浮层必须 pointer-events:none');
+  assert(/setTimeout\(function\(\)\{ tip\.classList\.remove\('show'\); \}, 1500\)/.test(app),
+    '提示要自己淡出，别挂在屏幕上等人关');
+  /* $ 的作用域是 #root：取容器本身必须 getElementById，否则每次都拿 null、每次都新建 */
+  assert(/document\.getElementById\('mockTip'\)/.test(app), '提示节点要用 getElementById 复用');
+  assert(!/\$\('#mockTip'\)/.test(app), "不能用 $('#mockTip')：$ 只在 #root 里找，会越点越多");
 });
 
 console.log('\n' + pass + ' checks passed');
