@@ -2896,7 +2896,9 @@ async function initApi(){
       files: function(){ return DOCS.files||[]; },
       newMock: newMockFlow,
       /* 面板开/关（不论从哪关的）都同步顶栏按钮的选中态 */
-      onState: function(on){ paintMockBtn(on); }
+      onState: function(on){ paintMockBtn(on); },
+      /* 「0 条启用」横幅上的一键全开 */
+      enableAll: enableAllMockRoutes
     });
     const mb=$('#mockBtn');
     if(mb) mb.onclick=function(){
@@ -2951,6 +2953,42 @@ function mockTip(text){
   tip.classList.add('show');
   clearTimeout(_mockTipTimer);
   _mockTipTimer=setTimeout(function(){ tip.classList.remove('show'); }, 1500);
+}
+
+/* ---------- 「0 条启用」的一键全开 ----------
+ * 每条路由被 `# @disabled` 关掉时，服务端回的是 404 {reason:"disabled"}——
+ * 界面上只有表格最右边一个小标签，谁都会以为「怎么只有 404」。
+ * 这里只处理**段内**那一条（关单条路由）；文件头那条是 collection 级开关，
+ * 关掉整份文件是有意为之，不替用户改。 */
+async function enableAllMockRoutes(){
+  if(!DOCS.enabled || !DOCS.store){ setStatus('当前环境没有可写的工作目录，改不了文件','warn'); return { touched:0, removed:0, failed:0 }; }
+  const files=(DOCS.files||[]).filter(f=>f && f.kind==='mock');
+  let touched=0, removed=0, failed=0;
+  for(const f of files){
+    let rd;
+    try{ rd=await DOCS.store.read(f.path); }catch(e){ failed++; continue; }
+    const eol=rd.eol || '\n';
+    const lines=String(rd.text||'').split(/\r?\n/);
+    const firstSeg=lines.findIndex(l=>/^#{3,}/.test(l.trim()));
+    if(firstSeg<0) continue;
+    const kept=[]; let cut=0;
+    for(let i=0;i<lines.length;i++){
+      if(i>firstSeg && /^#\s*@disabled\s*$/i.test(lines[i].trim())){ cut++; continue; }
+      kept.push(lines[i]);
+    }
+    if(!cut) continue;
+    try{
+      const w=await DOCS.store.writeText(f.path, kept.join(eol), { baseMtime: rd.mtime });
+      if(!w || w.ok===false) throw new Error((w&&w.reason)||'write failed');
+      touched++; removed+=cut;
+    }catch(e){ failed++; }
+  }
+  if(touched) await refreshDocs(true);
+  renderSidebar();
+  if(failed) setStatus('有 '+failed+' 个文件没写进去（可能被别的程序占着），其余已启用','err');
+  else if(touched) setStatus('已启用 '+removed+' 条路由（'+touched+' 个文件）','ok');
+  else setStatus('没有需要启用的路由：被关的是文件头那条（collection 级）','warn');
+  return { touched: touched, removed: removed, failed: failed };
 }
 
 /* ===================== v0.3.0：供 http-workspace.js 使用的最小接口 =====================

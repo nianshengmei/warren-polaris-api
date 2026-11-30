@@ -9,7 +9,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const VERSION = '1.1.3';
+const VERSION = '1.1.4';
 let pass = 0;
 function ok(name, fn) { fn(); pass++; console.log('  ok  ' + name); }
 function read(p) { return fs.readFileSync(path.join(root, p), 'utf8'); }
@@ -1140,6 +1140,37 @@ ok('mock：顶栏按钮开着时常亮，再点一次收起（状态只有一个
   /* $ 的作用域是 #root：取容器本身必须 getElementById，否则每次都拿 null、每次都新建 */
   assert(/document\.getElementById\('mockTip'\)/.test(app), '提示节点要用 getElementById 复用');
   assert(!/\$\('#mockTip'\)/.test(app), "不能用 $('#mockTip')：$ 只在 #root 里找，会越点越多");
+});
+
+ok('mock：响应头统一走 write_head，head 与 body 之间那个空行不能少', () => {
+  const rs = read('backend/src/mock.rs');
+  assert(/fn write_head\(stream: &mut TcpStream, head: &\[String\]\)/.test(rs), '要有统一的 write_head');
+  assert(/buf\.push_str\("\\r\\n\\r\\n"\)/.test(rs), 'write_head 末尾要补 \\r\\n\\r\\n（空行）');
+  /* 1.1.0 起手写的 `head.join("\r\n")` + 一个 `\r\n` 只有行结束、没有空行，
+   * 客户端会把 body 当响应头解析。三类响应（200/404/204）都别绕过 write_head。 */
+  assert(!/head\.join\("\\r\\n"\)\.as_bytes\(\)/.test(rs), '不能再手写 join + 单个 \\r\\n');
+  const wire = read('tools/mock-wire.test.mjs');
+  assert(/content-length/i.test(wire) && /\\r\\n\\r\\n/.test(wire), '线格式测试要打真二进制并检查空行');
+});
+
+ok('mock：0 条启用时有红横幅 + 一键全开', () => {
+  const panel = read('ui/mock-panel.js');
+  assert(/function paintDeadEnd/.test(panel), '要单独一条「一条都没启用」的横幅');
+  assert(/data-enable-all/.test(panel), '横幅上要有一键全开');
+  assert(/id="mpWarn"/.test(panel), '横幅要有挂载点');
+  const app = read('ui/app.js');
+  assert(/function enableAllMockRoutes/.test(app), '全开的实现在 app.js（要写文件）');
+  assert(/enableAll: enableAllMockRoutes/.test(app), '要接进管理页依赖');
+  /* 只删段内的：文件头那条是 collection 级，替用户改掉就等于替他决定 */
+  assert(/i>firstSeg && \/\^#\\s\*@disabled/.test(app), '只清段内的 # @disabled，文件头那条不动');
+});
+
+ok('mock：草稿不写开关（否则保存时把 # @disabled 一起带进文件）', () => {
+  const ed = read('ui/http-editor.js');
+  assert(/if \(!S\.path\) \{ toast\('先点「保存」把它落成文件，回来再用这个开关'\); return; \}/.test(ed),
+    'toggleRouteDisabled 要先拦住草稿，别改内容');
+  assert(/function toggleCollectionDisabled\(\) \{\n    if \(!S\.path\)/.test(ed),
+    'collection 开关同样先拦草稿');
 });
 
 console.log('\n' + pass + ' checks passed');

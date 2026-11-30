@@ -360,8 +360,7 @@ fn serve(mut stream: TcpStream, peer: String) {
         head.extend(cors_headers(&req));
         head.push("Content-Length: 0".to_string());
         head.push("Connection: close".to_string());
-        write_all(&mut stream, head.join("\r\n").as_bytes());
-        write_all(&mut stream, b"\r\n");
+        write_head(&mut stream, &head);
         return;
     }
 
@@ -401,8 +400,7 @@ fn serve(mut stream: TcpStream, peer: String) {
             head.push(format!("Content-Length: {}", body.as_bytes().len()));
             head.push("Connection: close".to_string());
             head.push(format!("X-Mock-Route: {}", route.path));
-            write_all(&mut stream, head.join("\r\n").as_bytes());
-            write_all(&mut stream, b"\r\n");
+            write_head(&mut stream, &head);
             write_all(&mut stream, body.as_bytes());
         }
         Hit::Disabled(route) => {
@@ -450,9 +448,22 @@ fn respond_json(stream: &mut TcpStream, status: u16, body: &str, req: &Req, extr
     }
     head.push(format!("Content-Length: {}", body.as_bytes().len()));
     head.push("Connection: close".to_string());
-    write_all(stream, head.join("\r\n").as_bytes());
-    write_all(stream, b"\r\n");
+    write_head(stream, &head);
     write_all(stream, body.as_bytes());
+}
+
+/// 写响应头，并在末尾补上「空行」。
+///
+/// 这里踩过一次：`head.join("\r\n")` 只会在**行与行之间**插 CRLF，最后一行后面
+/// 什么都没有；再补一个 `\r\n` 只是把这行结束掉，凑不出 head 与 body 之间的那个
+/// 空行。HTTP/1.1 要求的是 `...\r\n\r\n`，少一个，客户端就会接着把 body 的第一行
+/// 当响应头解析 —— curl 报 `transfer closed with N bytes remaining to read`，
+/// Hoppscotch 报 `invalid character in response header key`，Postman 报解析失败。
+/// 所以统一只走这一个函数，别再手写 `join` + `\r\n`。
+fn write_head(stream: &mut TcpStream, head: &[String]) {
+    let mut buf = head.join("\r\n");
+    buf.push_str("\r\n\r\n");
+    write_all(stream, buf.as_bytes());
 }
 
 fn cors_headers(req: &Req) -> Vec<String> {

@@ -1116,9 +1116,13 @@
           /* mock 模式：● 启用 / ○ 关闭，点一下写回段内 # @disabled。
            * 不放 ▤（转表单）：mock 段没有「请求」可转。 */
           var moff = !!reqs[ri].disabled;
+          /* 提示写清后果：关掉不是「不注册」，而是服务端回 404 {reason:"disabled"}。
+           * 两者在浏览器里看着一样，都是「打不开」，但排查方向完全不同。 */
+          var mtip = moff
+            ? '已关闭（文件里这段有 # @disabled，请求会 404）· 点一下启用：'
+            : '已启用 · 点一下关闭这条（会往文件里写 # @disabled，之后请求 404）：';
           out.push('<div class="pa-fe-mockdot' + (moff ? ' off' : '') + '" style="top:' + top + 'px" data-ri="' +
-            ri + '" title="' + (moff ? '已关闭，点一下启用：' : '已启用，点一下关闭：') +
-            esc(reqName(reqs[ri])) + '">' + (moff ? '○' : '●') + '</div>');
+            ri + '" title="' + esc(mtip + reqName(reqs[ri])) + '">' + (moff ? '○' : '●') + '</div>');
         } else {
           var st = S.lastRun[ln] || '';
           out.push('<div class="pa-fe-form" style="top:' + top + 'px" data-ri="' + ri + '" title="在表单里打开：' +
@@ -1622,6 +1626,10 @@
   function toggleRouteDisabled(ri) {
     var r = (S.parsed.requests || [])[ri];
     if (!r) return;
+    /* 草稿（还没落盘）不许动内容：改了文本又存不下去，用户接着点「保存」
+     * 就把 # @disabled 一起写进文件了 —— 真踩过：点一下、保存、唯一那条路由是关的，
+     * 然后所有请求 404，界面上还看不出来。开关只对「有文件」的生效。 */
+    if (!S.path) { toast('先点「保存」把它落成文件，回来再用这个开关'); return; }
     var seg = mockSegRange(r.line);
     var lines = seg.lines;
     var at = -1;
@@ -1633,18 +1641,13 @@
     setDoc(lines.join('\n'));
     S.dirty = true;
     reparse();
-    if (!S.path) {   /* 草稿：改动留在编辑器里，但写不进文件 —— 说清楚，别让人以为已经生效 */
-      setSaveState('dirty');
-      renderGutter();
-      toast('草稿还没保存：点「保存」选一个 collection，开关才会写进文件');
-      return;
-    }
     doSave(false);
     renderGutter();
   }
 
   /* 文件头（第一个 ### 之前）是否有 collection 级 # @disabled */
   function toggleCollectionDisabled() {
+    if (!S.path) { toast('先点「保存」把它落成文件，回来再用这个开关'); return; }
     var lines = S.text.split('\n');
     var firstSeg = lines.length;
     for (var i = 0; i < lines.length; i++) {
@@ -1659,7 +1662,6 @@
     setDoc(lines.join('\n'));
     S.dirty = true;
     reparse();
-    if (!S.path) { setSaveState('dirty'); toast('草稿还没保存：点「保存」选一个 collection，开关才会写进文件'); return; }
     doSave(false);
   }
 

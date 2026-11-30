@@ -57,3 +57,11 @@ jobs:
         shell: bash
         run: |
           ls -l backend/target/release/ | head -20
+
+      # mock 的 UI 端到端跑在 dev/mock-svc.mjs（Node 等价实现）上，它天生写出合法响应；
+      # 真 sidecar 是手写 TcpStream，1.1.0 起一直少写 head/body 之间那个空行，
+      # 客户端把 body 当响应头解析（curl: transfer closed with N bytes remaining）。
+      # 这一条直接打真二进制的字节，Node 那侧发现不了的错由它兜。
+      - name: HTTP 线格式（真二进制）
+        shell: bash
+        run: node tools/mock-wire.test.mjs

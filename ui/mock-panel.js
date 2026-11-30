@@ -11,7 +11,7 @@
  */
 (function () {
   var M = window.POLARIS_MOCK;
-  var deps = { invoke: null, files: null, newMock: null };
+  var deps = { invoke: null, files: null, newMock: null, onState: null, enableAll: null };
   var STYLE_ID = 'mp-style';
 
   var S = {
@@ -80,6 +80,8 @@
       '.mp-log div{padding:2px 0;border-bottom:1px solid rgba(127,127,127,.1)}',
       '.mp-log .s2{color:var(--ok,#3fb950)}.mp-log .s4{color:var(--warn,#d29922)}.mp-log .s5{color:var(--err,#f85149)}',
       '.mp-conflict{padding:10px 12px;border:1px solid rgba(248,81,73,.4);background:rgba(248,81,73,.1);border-radius:10px;margin-bottom:14px}',
+      '.mp-dead{padding:11px 13px;border:1px solid rgba(248,81,73,.55);background:rgba(248,81,73,.14);border-radius:10px;margin-bottom:14px;line-height:1.7}',
+      '.mp-dead-act{display:flex;align-items:center;gap:10px;margin-top:9px;flex-wrap:wrap}',
       '.mp-cf-item{font-size:12.5px;margin-top:6px;line-height:1.7}'
     ].join('\n');
     document.head.appendChild(st);
@@ -230,6 +232,7 @@
       '    <div class="mp-card-h">服务</div>' +
       '    <div class="mp-card-b" id="mpStatus"></div>' +
       '  </div>' +
+      '  <div id="mpWarn"></div>' +
       '  <div id="mpConflict"></div>' +
       '  <div class="mp-card">' +
       '    <div class="mp-card-h">collection <span class="mp-sp"></span>' +
@@ -297,6 +300,16 @@
         } catch (err) { }
         return;
       }
+      /* 一条路由都没启用 = 所有请求 404。一键把段内的 # @disabled 清掉 */
+      if (t.closest('[data-enable-all]')) {
+        if (typeof deps.enableAll === 'function') {
+          t.closest('[data-enable-all]').disabled = true;
+          Promise.resolve(deps.enableAll()).then(function () { refresh(); });
+        } else {
+          toast('当前环境不支持写文件');
+        }
+        return;
+      }
     });
     return d;
   }
@@ -344,6 +357,30 @@
         ips.innerHTML = '<span class="mp-warn">把 http://&lt;你的IP&gt;:' + S.port + ' 发给同事</span>';
       }
     }
+  }
+
+  /* 一条路由都没启用 = 所有请求都是 404。
+   * 这个状态光看表格看不出来（1 条路由、状态写着「已关」都在最右边），
+   * 用户只会觉得「怎么只有 404」。所以单独顶一条红横幅，并给一键全开。 */
+  function paintDeadEnd() {
+    var host = S.panel && S.panel.querySelector('#mpWarn');
+    if (!host) return;
+    var b = S.built || {};
+    var st = b.stats || { routes: 0, enabled: 0 };
+    if (!st.routes || st.enabled > 0) { host.innerHTML = ''; return; }
+    var disabled = (b.all || []).filter(function (r) { return r.disabled && !r.collectionDisabled; }).length;
+    var closedFiles = (b.collections || []).filter(function (c) { return c.disabled; }).length;
+    var why = closedFiles
+      ? '<b>' + closedFiles + ' 个 collection</b> 的文件头写了 <code># @disabled</code>（整份关掉）。'
+      : disabled + ' 条路由被 <code># @disabled</code> 关掉了。';
+    host.innerHTML = '<div class="mp-dead">' +
+      '<div><b>0 条路由启用 —— 现在任何请求都会 404</b></div>' +
+      '<div style="font-size:12px;color:var(--dim,#a8acba);margin-top:4px;line-height:1.6">' + why +
+      ' 关掉的不算「没有这条路由」，服务端会回 <code>404 {\"reason\":\"disabled\"}</code>。</div>' +
+      '<div class="mp-dead-act">' +
+      '<button class="mp-btn" data-enable-all style="height:26px">全部启用</button>' +
+      '<span style="font-size:11.5px;color:var(--dim,#a8acba)">只会删掉段内的 <code># @disabled</code>，文件头那条（关整个 collection）需要你确认</span>' +
+      '</div></div>';
   }
 
   function paintConflicts() {
@@ -453,6 +490,7 @@
   function paint() {
     if (!S.panel || !S.open) return;
     paintStatus();
+    paintDeadEnd();
     paintConflicts();
     paintCollections();
     paintRoutes();
@@ -496,6 +534,7 @@
     deps.files = d.files;
     deps.newMock = d.newMock || null;
     deps.onState = d.onState || null;
+    deps.enableAll = d.enableAll || null;
     collect();
     startPolling();
   }
