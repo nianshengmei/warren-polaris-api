@@ -7,8 +7,12 @@
  */
 import { createRequire } from 'node:module';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 const require = createRequire(import.meta.url);
 const H = require('../ui/http-file.js');
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 const sample = `# @file_id mock0001
 # 用户服务 mock —— 一个 .http.mock 就是一个 collection
@@ -257,6 +261,30 @@ GET /a
   assert.equal(r.routes, undefined);
   assert.equal(r.requests[0].status, undefined, 'http 模式下 @status 只是普通注释');
   assert.ok(r.warnings.some(w => w.includes('相对地址')));
+});
+
+/* 「＋ 新建 mock」写出来的模板必须当场就是合法 mock：
+ * 这是用户第一次看到的文件，解析不了等于「一建就坏」，比没有入口更糟。
+ * 所以不复制一份模板来测 —— 直接从 app.js 里抠出 mockTemplate 执行。 */
+ok('新建 mock 的模板能被解析成一条能访问的路由', () => {
+  const src = fs.readFileSync(path.join(root, 'ui/app.js'), 'utf8');
+  const m = src.match(/function mockTemplate\(\)\s*\{([\s\S]*?)\n\}/);
+  assert.ok(m, 'app.js 里找不到 mockTemplate');
+  const make = new Function('mockFileId', m[1]);
+  const text = make(() => 'testid0001');
+  assert.ok(/^# @file_id testid0001/.test(text), '模板第一行要是 @file_id');
+
+  const r = H.parseHttpFile(text, { fileName: 'mock.http.mock', mode: 'mock' });
+  assert.equal(r.mode, 'mock');
+  assert.equal((r.warnings || []).length, 0, '模板不该有任何告警：' + JSON.stringify(r.warnings));
+  assert.equal(r.routes.length, 1, '模板要有一条示例路由');
+  const rt = r.routes[0];
+  assert.equal(rt.method, 'GET');
+  assert.equal(rt.path, '/ping');
+  assert.equal(rt.status, 200);
+  assert.equal(rt.disabled, false);
+  assert.ok(rt.interfaceId, '示例路由要带 interfaceId，访问日志按它归档');
+  assert.ok(/\{\{\$datetimeIso\}\}/.test(rt.body), '示例体要保留动态变量，让用户看到回填');
 });
 
 console.log('\n' + pass + ' 项通过');

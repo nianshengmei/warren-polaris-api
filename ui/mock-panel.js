@@ -11,7 +11,7 @@
  */
 (function () {
   var M = window.POLARIS_MOCK;
-  var deps = { invoke: null, files: null };
+  var deps = { invoke: null, files: null, newMock: null };
   var STYLE_ID = 'mp-style';
 
   var S = {
@@ -232,7 +232,9 @@
       '  </div>' +
       '  <div id="mpConflict"></div>' +
       '  <div class="mp-card">' +
-      '    <div class="mp-card-h">collection <span class="mp-sp"></span><span id="mpCollCount" style="font-weight:400;color:var(--dim,#a8acba)"></span></div>' +
+      '    <div class="mp-card-h">collection <span class="mp-sp"></span>' +
+      '      <button class="mp-btn" id="mpNewColl" style="height:24px;margin-right:8px">＋ 新建</button>' +
+      '      <span id="mpCollCount" style="font-weight:400;color:var(--dim,#a8acba)"></span></div>' +
       '    <div class="mp-card-b" id="mpCollections"></div>' +
       '  </div>' +
       '  <div class="mp-card">' +
@@ -256,6 +258,13 @@
       try { await deps.invoke('mock/clearLog', {}); } catch (e) { }
       S.log = []; S.since = 0; S.hits = {};
       paintLog();
+    };
+    /* 新建 collection = 新建一个 .http.mock。流程在 app.js（要写映射、要打开浮层），
+     * 这里只管把按钮接到那条流程上，不另写一份。 */
+    var newColl = d.querySelector('#mpNewColl');
+    if (newColl) newColl.onclick = function () {
+      if (typeof deps.newMock === 'function') deps.newMock();
+      else toast('当前环境不支持新建 mock');
     };
     /* 事件委托：表格里的开关、复制地址、定位到源文件 */
     d.addEventListener('click', function (e) {
@@ -362,8 +371,15 @@
     var cnt = S.panel.querySelector('#mpCollCount');
     if (cnt) cnt.textContent = cols.length ? cols.length + ' 个' : '';
     if (!cols.length) {
-      el.innerHTML = '<div class="mp-empty">还没有 .http.mock 文件。<br>新建一个以 <b>.http.mock</b> 结尾的文件并打开它，就会出现在这里。<br>' +
+      el.innerHTML = '<div class="mp-empty">还没有 .http.mock 文件。<br>' +
+        '<button class="mp-btn" id="mpNewCollEmpty" style="height:26px;margin:10px 0 8px">＋ 新建一个</button><br>' +
+        '一个 .http.mock 就是一套接口；也可以把已有的 <b>.http.mock</b> 拖进窗口挂上来。<br>' +
         '点右上角 <b>?</b> 看写法。</div>';
+      var ne = el.querySelector('#mpNewCollEmpty');
+      if (ne) ne.onclick = function () {
+        if (typeof deps.newMock === 'function') deps.newMock();
+        else toast('当前环境不支持新建 mock');
+      };
       return;
     }
     el.innerHTML = '<table class="mp-table"><thead><tr>' +
@@ -468,6 +484,7 @@
   function init(d) {
     deps.invoke = d.invoke;
     deps.files = d.files;
+    deps.newMock = d.newMock || null;
     collect();
     startPolling();
   }

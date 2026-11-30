@@ -459,7 +459,8 @@ fn handle_pick_file(params: Value) -> Result<Value, PluginError> {
         "选择 .http 文件"
     });
     let name = param_str(&params, "name").unwrap_or("");
-    let exts = param_str(&params, "ext").unwrap_or("http,rest");
+    /* mock 文件是 .http.mock：Windows 的过滤器按 *.mock 通配，所以这里给 mock 而不是 http.mock */
+    let exts = param_str(&params, "ext").unwrap_or("http,rest,mock");
 
     let picked = native_dialog(mode, title, name, exts).map_err(|e| PluginError::new(-32000, e))?;
     match picked {

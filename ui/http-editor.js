@@ -2026,13 +2026,13 @@
 
   async function pickNativeInner(mode) {
     var name = S.name || 'new.http';
-    var title = mode === 'save' ? '保存 .http 文件' : '选择 .http 文件';
+    var title = mode === 'save' ? '保存 .http 文件' : '选择 .http / .http.mock 文件';
 
     /* 1) sidecar 原生对话框：唯一能拿到绝对路径的通道 */
     if (hostOk()) {
       var t0 = Date.now();
       try {
-        var r = await invoke('http/pickFile', { mode: mode, title: title, name: name, ext: 'http,rest' }, { timeoutMs: 600000 });
+        var r = await invoke('http/pickFile', { mode: mode, title: title, name: name, ext: 'http,rest,mock' }, { timeoutMs: 600000 });
         if (r && r.path) return { path: r.path, dir: r.dir || dirOf(r.path), name: r.name || fileNameOf(r.path) };
         if (r && r.cancelled) return { cancelled: true };
       } catch (e) {
@@ -2075,7 +2075,7 @@
         inp = document.createElement('input');
         inp.type = 'file';
         inp.id = 'paFePickInput';
-        inp.accept = '.http,.rest,text/plain';
+        inp.accept = '.http,.rest,.mock,text/plain';
         inp.style.display = 'none';
         document.body.appendChild(inp);
       }

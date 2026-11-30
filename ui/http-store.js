@@ -62,6 +62,20 @@
     return String(name || '').replace(/\.(http|rest)(\.mock)?$/i, '');
   }
 
+  /* 用户输入的名字 → 落盘文件名。kind='mock' 一律补成 .http.mock：
+   * 只写 demo → demo.http.mock；写 demo.mock → demo.http.mock；写 demo.http → demo.http.mock。
+   * .rest.mock 是老文件的写法，认得、但新建不给。 */
+  function fileNameFor(name, kind) {
+    var safe = sanitizeName(name);
+    if (kind === 'mock') {
+      if (/\.(http|rest)\.mock$/i.test(safe)) return safe;
+      if (/\.mock$/i.test(safe)) return safe.replace(/\.mock$/i, '.http.mock');
+      if (/\.(http|rest)$/i.test(safe)) return safe + '.mock';
+      return safe + '.http.mock';
+    }
+    return /\.(http|rest)$/i.test(safe) ? safe : safe + '.http';
+  }
+
   /* 按文件自身的换行风格切行；返回 { eol, lines } */
   function splitLines(text) {
     var eol = /\r\n/.test(String(text)) ? '\r\n' : '\n';
@@ -496,27 +510,29 @@
         return { ok: true, path: path, segment: segIndex };
       },
 
-      createCollection: async function (name) {
-        var safe = sanitizeName(name);
-        var target = joinPath(dir, /\.(http|rest)$/i.test(safe) ? safe : safe + '.http');
+      createCollection: async function (name, opts) {
+        opts = opts || {};
+        var kind = opts.kind === 'mock' ? 'mock' : 'http';
+        var target = joinPath(dir, fileNameFor(name, kind));
         var st = await host.stat(target);
         if (st && st.exists) return { ok: false, reason: 'EXISTS', path: target };
-        var text = '# ' + stripExt(baseName(target)) + '\n';
+        /* 给了正文就用正文：新建 mock 要带一段示例路由，不能只有一行标题 */
+        var text = typeof opts.text === 'string' ? opts.text : '# ' + stripExt(baseName(target)) + '\n';
         var w = await store.writeText(target, text, {});
         if (!w.ok) return w;
-        return { ok: true, path: target, name: stripExt(baseName(target)) };
+        return { ok: true, path: target, name: stripExt(baseName(target)), kind: kind };
       },
 
       renameCollection: async function (path, newName) {
         var safe = sanitizeName(newName);
-        var target = joinPath(dirName(path) || dir, /\.(http|rest)$/i.test(safe) ? safe : safe + '.http');
+        var target = joinPath(dirName(path) || dir, /\.(http|rest)(\.mock)?$/i.test(safe) ? safe : safe + '.http');
         if (target === path) return { ok: true, path: path };
         var st = await host.stat(target);
         if (st && st.exists) return { ok: false, reason: 'EXISTS', path: target };
         try {
-          /* 保留原扩展名，避免 .rest 被改成 .http */
-          var ext = /\.(http|rest)$/i.exec(path);
-          if (ext) target = target.replace(/\.(http|rest)$/i, '.' + ext[1]);
+          /* 保留原扩展名：.rest 不被改成 .http，.http.mock 也不会丢掉 .mock */
+          var ext = /\.(http|rest)(\.mock)?$/i.exec(path);
+          if (ext) target = target.replace(/\.(http|rest)(\.mock)?$/i, '.' + ext[1] + (ext[2] || ''));
           await host.rename(path, target, { overwrite: false });
         } catch (e) {
           return { ok: false, reason: 'RENAME_FAILED', error: String((e && e.message) || e) };

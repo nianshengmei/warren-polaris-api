@@ -782,16 +782,19 @@ function renderSidebarMapped(tree,q,stat){
   bindRootDrop(rootZone);
   tree.appendChild(rootZone);
   if(!view.folders.length && !view.unfiled.length){
-    tree.appendChild(el('div','tree-empty','侧栏是空的。<br>点「＋ 挂载 .http」选一个文件，它就挂到这里。'));
+    tree.appendChild(el('div','tree-empty','侧栏是空的。<br>点「＋ 挂载 .http」选一个文件，或「＋ 新建 mock」开一套新接口。'));
   }else if(q && stat.shown===0){
     tree.appendChild(el('div','tree-empty','没有匹配「'+esc(q)+'」的请求。'));
   }
   const mount=el('button','pending-bar','＋ 挂载 .http');
-  mount.title='打开一个 .http / .rest 文件，同时把它挂到侧栏（只写映射，不动文件内容）';
+  mount.title='打开一个 .http / .rest / .http.mock 文件，同时把它挂到侧栏（只写映射，不动文件内容）';
   mount.onclick=mountFlow;
+  const nm=el('button','pending-bar ghost','＋ 新建 mock');
+  nm.title='新建一个 .http.mock（= 一套 mock 接口），建好自动挂载并打开';
+  nm.onclick=newMockFlow;
   const nf=el('button','pending-bar ghost','＋ 新建文件夹');
   nf.onclick=newFolderFlow;
-  tree.append(mount,nf);
+  tree.append(mount,nm,nf);
 }
 
 function renderFolderNode(f,q,stat){
@@ -1072,6 +1075,61 @@ function newFolderFlow(){
     if(!r.ok){ setStatus(r.reason==='EXISTS'?'已有同名文件夹':'文件夹名不能为空','err'); return; }
     DOCS.map=r.map;
     if(await saveWorkspaceMap()){ renderSidebar(); setStatus('已新建文件夹「'+String(n).trim()+'」','ok'); }
+  });
+}
+
+/* ---------- 新建 mock collection ----------
+ * 一个 .http.mock 就是一套接口，所以「新建 mock」= 建一个文件。以前只能自己去资源管理器
+ * 建好再拖进来，这里把它补成一步：写模板 → 登记进映射 → 打开（打开即挂载、并切到 mock 模式）。
+ * 模板里带一条 /ping 示例路由：新建完点开就能访问，教程里的示例也有落点。 */
+function mockFileId(){
+  return 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+}
+
+function mockTemplate(){
+  const fid = mockFileId();
+  return [
+    '# @file_id ' + fid,
+    '# 一个 .http.mock = 一套 mock 接口。空行之后写「这个接口返回什么」。',
+    '',
+    '### 示例 · 健康检查',
+    '# @interface_id ' + fid + '01',
+    'GET /ping',
+    'Content-Type: application/json',
+    '',
+    '{"ok":true,"now":"{{$datetimeIso}}"}',
+    ''
+  ].join('\n');
+}
+
+async function newMockFlow(){
+  if(!DOCS.enabled || !DOCS.store){ setStatus('当前环境没有可写的工作目录，建不了 mock','warn'); return; }
+  PD.ask('新建 mock collection',{
+    label:'文件名',
+    value:'mock.http.mock',
+    sub:'建在「'+(DOCS.dir||'当前工作目录')+'」。后缀会自动补成 .http.mock；里面带一条 /ping 示例。'
+  },async n=>{
+    if(n==null) return;
+    const name=String(n).trim();
+    if(!name){ setStatus('文件名不能为空','err'); return; }
+    let c;
+    try{ c=await DOCS.store.createCollection(name,{kind:'mock',text:mockTemplate()}); }
+    catch(e){ setStatus('创建失败：'+((e&&e.message)||e),'err'); return; }
+    if(!c.ok){
+      setStatus(c.reason==='EXISTS'?('同名文件已存在：'+name):('创建失败：'+(c.reason||'未知')),'err');
+      return;
+    }
+    await registerDocFile(c.path);
+    /* 管理页（z-index 40）盖在浮层上面：从那里点新建，先把管理页收起来，
+     * 否则文件建好了、浮层开了，用户眼前还是那块表格。 */
+    if(window.POLARIS_MOCKPAGE && window.POLARIS_MOCKPAGE.isOpen && window.POLARIS_MOCKPAGE.isOpen()){
+      try{ window.POLARIS_MOCKPAGE.close(); }catch(e){}
+    }
+    const E=window.POLARIS_EDITOR;
+    if(E&&E.openPath){ try{ await E.openPath(c.path); }catch(e){} }
+    renderSidebar();
+    if(window.POLARIS_MOCKPAGE){ try{ window.POLARIS_MOCKPAGE.refresh(); }catch(e){} }
+    setStatus('已新建 mock「'+c.name+'」——点顶栏「◎ MOCK」启动服务','ok');
   });
 }
 
@@ -2710,7 +2768,8 @@ async function initApi(){
   if(window.POLARIS_MOCKPAGE){
     window.POLARIS_MOCKPAGE.init({
       invoke: function(m,p){ return DBX.invoke(m,p||{}); },
-      files: function(){ return DOCS.files||[]; }
+      files: function(){ return DOCS.files||[]; },
+      newMock: newMockFlow
     });
     const mb=$('#mockBtn');
     if(mb) mb.onclick=function(){ window.POLARIS_MOCKPAGE.toggle(); renderSidebar(); };
@@ -2822,6 +2881,8 @@ window.POLARIS_DOCS = {
   mapError: function(){ return DOCS.mapError; },
   /* 挂载：打开 / 新建 .http 后把它登记进侧栏映射 */
   register: function(path){ return registerDocFile(path); },
+  /* 新建一个 .http.mock（= 一套 mock 接口）：侧栏与管理页共用同一条流程 */
+  newMock: function(){ return newMockFlow(); },
   /* S2.3：源码视图点「▭」→ 在表单里打开这一段 */
   openInForm: function(path,info){ return openInFormForDoc(path,info); },
   /* S2.3：表单右上角「</>」→ 在源码里定位这一段 */

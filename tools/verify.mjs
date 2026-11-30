@@ -9,7 +9,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const VERSION = '1.1.0';
+const VERSION = '1.1.1';
 let pass = 0;
 function ok(name, fn) { fn(); pass++; console.log('  ok  ' + name); }
 function read(p) { return fs.readFileSync(path.join(root, p), 'utf8'); }
@@ -1072,6 +1072,40 @@ ok('mock：教程示例可解析（教错了比没教程更糟）', () => {
   const tut = read('ui/mock-tutorial.js');
   assert(/allCode/.test(tut), '教程要导出 allCode 供测试遍历');
   assert(/insert: false/.test(tut), '示意性示例要标 insert:false');
+});
+
+/* 1.1.1：新建 / 挂载 mock 的入口。之前只做了解析和下发，没有「从哪来一个 .http.mock」
+ * 这条路 —— 用户只能自己去资源管理器建好再拖进来。 */
+ok('mock：能新建 .http.mock，也能从对话框选中它', () => {
+  const ed = read('ui/http-editor.js');
+  assert(/ext: 'http,rest,mock'/.test(ed), '系统对话框的扩展名要含 mock，否则 .http.mock 根本不显示');
+
+  const st = read('ui/http-store.js');
+  assert(/function fileNameFor/.test(st), '缺文件名归一函数');
+  assert(/kind === 'mock'/.test(st), '新建要能指定 kind=mock');
+  assert(/\.http\.mock/.test(st), '新建 mock 要落到 .http.mock');
+  /* 改名不能把 .mock 弄丢：a.http.mock 改成 b，结果还得是 b.http.mock */
+  assert(st.includes('(\\.mock)?$/i'), '改名要保留 .mock 后缀');
+
+  const app = read('ui/app.js');
+  assert(/function newMockFlow/.test(app), '缺新建 mock 流程');
+  assert(/＋ 新建 mock/.test(app), '侧栏要有「＋ 新建 mock」');
+  assert(/newMock: function/.test(app) && /newMock: newMockFlow/.test(app), '新建流程要暴露给管理页');
+
+  const mp = read('ui/mock-panel.js');
+  assert(/mpNewColl/.test(mp), '管理页要有新建 collection 按钮');
+  assert(/deps\.newMock/.test(mp), '管理页的新建要复用同一条流程，别另写');
+});
+
+ok('mock：新建的模板本身就是合法 mock（不然一建就报错）', () => {
+  const app = read('ui/app.js');
+  const m = app.match(/function mockTemplate\(\)\s*\{([\s\S]*?)\n\}/);
+  assert(m, '找不到 mockTemplate');
+  const body = m[1];
+  assert(/@file_id/.test(body), '模板要带 @file_id，否则每次打开都生成新身份');
+  assert(/@interface_id/.test(body), '示例路由要带 @interface_id，访问日志按它归档');
+  assert(/GET \/ping/.test(body), '示例路由要有一条能直接访问的');
+  assert(/\{\{\$datetimeIso\}\}/.test(body), '示例里放个动态变量，顺便演示回填');
 });
 
 console.log('\n' + pass + ' checks passed');
