@@ -9,7 +9,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const VERSION = '1.1.1';
+const VERSION = '1.1.2';
 let pass = 0;
 function ok(name, fn) { fn(); pass++; console.log('  ok  ' + name); }
 function read(p) { return fs.readFileSync(path.join(root, p), 'utf8'); }
@@ -1106,6 +1106,20 @@ ok('mock：新建的模板本身就是合法 mock（不然一建就报错）', (
   assert(/@interface_id/.test(body), '示例路由要带 @interface_id，访问日志按它归档');
   assert(/GET \/ping/.test(body), '示例路由要有一条能直接访问的');
   assert(/\{\{\$datetimeIso\}\}/.test(body), '示例里放个动态变量，顺便演示回填');
+});
+
+ok('mock：tabbar 的「+」能开草稿，保存时才决定落到哪个 collection', () => {
+  const app = read('ui/app.js');
+  assert(/function openTabAddMenu/.test(app), '「+」要弹菜单，不能直接开空白 tab');
+  assert(/function newMockDraft/.test(app), '菜单里要有「新建 mock」');
+  assert(/function askMockTarget/.test(app), '落盘前要问文件名 + collection');
+  assert(/function saveNewMock\(/.test(app), '草稿要有落盘入口');
+  assert(/saveNewMock: function/.test(app), 'saveNewMock 要导出，编辑器才调得到');
+  const ed = read('ui/http-editor.js');
+  assert(/function openDraft/.test(ed), '编辑器要支持「有内容、没路径」的草稿');
+  assert(/openDraft: openDraft/.test(ed), 'openDraft 要导出');
+  assert(/S\.mode === 'mock'\) return await saveNewMockFile/.test(ed),
+    'mock 草稿的保存要走 collection 对话框，不能弹系统另存为');
 });
 
 console.log('\n' + pass + ' checks passed');

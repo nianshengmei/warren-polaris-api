@@ -745,7 +745,7 @@ function bindMethodMenu(){
 function bindTopEvents(){
   const ms=$('#methodSel'); if(ms) ms.onclick=e=>{ e.stopPropagation(); $('#methodMenu').classList.toggle('open'); };
   const es=$('#envSel'); if(es) es.onclick=e=>{ e.stopPropagation(); $('#envMenu').classList.toggle('open'); };
-  document.addEventListener('click',()=>{ const mm=$('#methodMenu'); if(mm)mm.classList.remove('open'); const em=$('#envMenu'); if(em)em.classList.remove('open'); $$('.path-menu').forEach(m=>m.classList.remove('open')); });
+  document.addEventListener('click',()=>{ const mm=$('#methodMenu'); if(mm)mm.classList.remove('open'); const em=$('#envMenu'); if(em)em.classList.remove('open'); $$('.path-menu').forEach(m=>m.classList.remove('open')); closeTabAddMenu(); });
 }
 
 /* ===================== 侧栏 ===================== */
@@ -1133,6 +1133,99 @@ async function newMockFlow(){
   });
 }
 
+/* ---------- 「+」→ 新建 mock：先写、后定位置 ----------
+ * 与 newMockFlow 的区别只有一处，但正是用户要的那一处：
+ * newMockFlow 先问文件名再建文件，草稿还没写就得决定落哪儿；
+ * 这里先开一份**没有磁盘路径**的浮层（S.path === ''），返回体随便改，
+ * 点浮层里的「保存」才弹「文件名 + 放到哪个 collection」——
+ * 未绑定路径的 mock 保存走 POLARIS_DOCS.saveNewMock（见下），不弹系统另存为。 */
+async function newMockDraft(){
+  if(!DOCS.enabled || !DOCS.store){ setStatus('当前环境没有可写的工作目录，新建不了 mock','warn'); return; }
+  if(window.POLARIS_MOCKPAGE && window.POLARIS_MOCKPAGE.isOpen && window.POLARIS_MOCKPAGE.isOpen()){
+    try{ window.POLARIS_MOCKPAGE.close(); }catch(e){}
+  }
+  const E=window.POLARIS_EDITOR;
+  if(!E || !E.openDraft){ setStatus('编辑器还没就绪，稍等一下再点','err'); return; }
+  try{ await E.openDraft('mock', mockTemplate(), { name:'未命名.http.mock' }); }
+  catch(e){ setStatus('打开 mock 草稿失败：'+((e&&e.message)||e),'err'); }
+}
+
+/* 「保存 mock 到」对话框：Promise 版 —— 编辑器要等用户选完才能落盘绑定路径。
+ * openModal 是回调式的，这里单独建一份，好把 cancel 也 resolve 掉（否则 await 永远挂着）。 */
+function askMockTarget(defaultName){
+  return new Promise(resolve=>{
+    const bg=$('#modalBg'); if(!bg){ resolve(null); return; }
+    const M=window.POLARIS_MAP;
+    const folders=(DOCS.map&&M)?M.normalize(DOCS.map).folders:[];
+    const opts=['<option value="">（根目录 · 不放进文件夹）</option>']
+      .concat(folders.map(f=>'<option value="'+esc(f.name)+'">'+esc(f.name)+'</option>'))
+      .concat(['<option value="__new">＋ 新建文件夹…</option>']).join('');
+    const m=el('div','modal');
+    m.innerHTML='<h3>保存 mock 到</h3>'+
+      '<div class="sub">一个 .http.mock 就是一套 mock 接口。选好名字与位置，写进工作目录并挂到侧栏。</div>'+
+      '<div class="field"><label>文件名</label><input id="mmName" type="text" value="'+esc(defaultName||'未命名')+'" /></div>'+
+      '<div class="field"><label>放到哪个 collection</label><select id="mmFolder">'+opts+'</select></div>'+
+      '<div class="field" id="mmNewWrap" style="display:none"><label>新文件夹名</label><input id="mmNew" type="text" value="新文件夹" /></div>'+
+      '<div class="acts"><div style="flex:1"></div>'+
+      '<button class="btn ghost" data-act="cancel">取消</button>'+
+      '<button class="btn primary" data-act="ok">保存</button></div>';
+    bg.innerHTML=''; bg.appendChild(m); bg.classList.add('open');
+    const nameIn=m.querySelector('#mmName'), sel=m.querySelector('#mmFolder');
+    const newWrap=m.querySelector('#mmNewWrap'), newIn=m.querySelector('#mmNew');
+    let done=false;
+    function close(v){ if(done) return; done=true; bg.classList.remove('open'); bg.innerHTML=''; resolve(v); }
+    function sync(){ newWrap.style.display=(sel.value==='__new')?'':'none'; }
+    sel.addEventListener('change',()=>{ sync(); if(sel.value==='__new'){ newIn.focus(); newIn.select&&newIn.select(); } });
+    m.querySelector('[data-act="cancel"]').onclick=()=>close(null);
+    m.querySelector('[data-act="ok"]').onclick=()=>{
+      const name=String(nameIn.value||'').trim();
+      if(!name){ nameIn.focus(); setStatus('请填写文件名','err'); return; }
+      if(sel.value==='__new' && !String(newIn.value||'').trim()){ newIn.focus(); setStatus('请填写新文件夹名','err'); return; }
+      close({ name:name, folder:sel.value==='__new'?'__new':(sel.value||''), newFolder:String(newIn.value||'').trim() });
+    };
+    bg.onclick=e=>{ if(e.target===bg) close(null); };
+    m.addEventListener('keydown',e=>{ if(e.isComposing||e.keyCode===229) return;
+      if(e.key==='Escape') close(null);
+      if(e.key==='Enter'&&e.target.tagName!=='SELECT') m.querySelector('[data-act="ok"]').click();
+    });
+    sync();
+    nameIn.focus(); nameIn.select&&nameIn.select();
+  });
+}
+
+/* 编辑器调这个把「未保存的 mock」落盘。返回 {ok,path} / {cancelled} / {ok:false,reason} */
+async function saveNewMock(text, opts){
+  opts=opts||{};
+  /* 默认名去掉后缀：对话框里让用户写「demo」，落盘自动补 .http.mock */
+  let base=String(opts.name||'').replace(/\.(http|rest)?\.?mock$/i,'').replace(/\.(http|rest)$/i,'').trim();
+  if(!base || base==='未命名') base='未命名';
+  const t=await askMockTarget(base);
+  if(!t) return { cancelled:true };
+  let folder=t.folder||'';
+  if(folder==='__new'){
+    const M=window.POLARIS_MAP;
+    if(!M||!DOCS.map) return { ok:false, reason:'侧栏映射还没就绪' };
+    const r=M.addFolder(DOCS.map,t.newFolder);
+    if(!r.ok) return { ok:false, reason:r.reason==='EXISTS'?('已有同名文件夹：'+t.newFolder):'文件夹名不能为空' };
+    DOCS.map=r.map;
+    folder=t.newFolder;
+  }
+  let c;
+  try{ c=await DOCS.store.createCollection(t.name,{kind:'mock',text:String(text==null?'':text)}); }
+  catch(e){ return { ok:false, reason:(e&&e.message)||String(e) }; }
+  if(!c.ok) return { ok:false, reason: c.reason==='EXISTS'?('同名文件已存在：'+t.name):(c.reason||'创建失败') };
+  await registerDocFile(c.path);
+  if(folder && window.POLARIS_MAP && DOCS.map){
+    const mv=window.POLARIS_MAP.moveTo(DOCS.map,window.POLARIS_MAP.toEntry(DOCS.dir,c.path),folder);
+    if(mv.ok){ DOCS.map=mv.map; await saveWorkspaceMap(); }
+  }
+  await refreshDocs(true);
+  renderSidebar();
+  if(window.POLARIS_MOCKPAGE){ try{ window.POLARIS_MOCKPAGE.refresh(); }catch(e){} }
+  setStatus('已保存 mock「'+c.name+'」'+(folder?(' → '+folder):'')+' · 顶栏「◎ MOCK」启动服务','ok');
+  return { ok:true, path:c.path, dir:DOCS.dir };
+}
+
 function renameFolderFlow(f){
   PD.ask('重命名文件夹',{label:'名称',value:f.name},async n=>{
     if(n==null) return;
@@ -1293,12 +1386,44 @@ function openTimeoutSettings(){
 // 新建 tab 时置 true：新 tab unshift 到头部，需滚动到最左让用户看到；
 // 其余场景（点击/关闭/保存等）应恢复重建前的滚动位置，避免整条 tab 栏跳回开头。
 let _resetTabScroll=false;
+/* 「+」不再直接开空白 tab：它是个菜单，新建请求 / 新建 mock 都在这里。
+ * 用户的口径是「从这里也能创建 mock，保存时再决定放到哪个 collection」——
+ * 所以新建 mock 走的是「草稿浮层」：先写内容，点保存才问位置（见 POLARIS_DOCS.saveNewMock）。 */
+function closeTabAddMenu(){
+  const m=$('#tabAddMenu'); if(!m) return;
+  m.classList.remove('open'); m.innerHTML='';
+  $$('.tab-add').forEach(b=>b.classList.remove('on'));
+}
+function openTabAddMenu(anchor){
+  const m=$('#tabAddMenu'); if(!m) return;
+  if(m.classList.contains('open')){ closeTabAddMenu(); return; }
+  m.innerHTML='';
+  const item=(icon,label,sub,fn)=>{
+    const b=el('button','tabadd-item');
+    b.innerHTML='<span class="i">'+icon+'</span><span class="tx"><b>'+esc(label)+'</b><small>'+esc(sub)+'</small></span>';
+    b.onclick=e=>{ e.stopPropagation(); closeTabAddMenu(); fn(); };
+    return b;
+  };
+  m.append(
+    item('＋','新建请求','一个空白请求 tab，填 URL 点发送',
+      ()=>{ const nt=newTab(); state.tabs.unshift(nt); state.activeTab=nt.id; _resetTabScroll=true; renderAll(); persist(); }),
+    item('◎','新建 mock','先写返回体，点保存时再选放到哪个 collection',
+      ()=>{ newMockDraft(); })
+  );
+  const r=anchor.getBoundingClientRect();
+  m.style.left=Math.round(r.left)+'px';
+  m.style.top=Math.round(r.bottom+6)+'px';
+  m.classList.add('open');
+  anchor.classList.add('on');
+}
 function renderTabs(){
   const bar=$('#tabbar');
   const prevScroll=bar.scrollLeft;   // 重建会重置 scrollLeft，先记录点击前位置
+  /* 重建会把锚点按钮换掉：菜单开着就先收起，否则它会悬在一个已经不存在的位置 */
+  closeTabAddMenu();
   bar.innerHTML='';
   // 加号钉在左缘（position:sticky），先插入使其位于滚动起点
-  const add=el('button','tab-add','+'); add.title='新建请求 tab'; add.onclick=()=>{ const nt=newTab(); state.tabs.unshift(nt); state.activeTab=nt.id; _resetTabScroll=true; renderAll(); persist(); };
+  const add=el('button','tab-add','+'); add.title='新建请求 / 新建 mock'; add.onclick=e=>{ e.stopPropagation(); openTabAddMenu(add); };
   bar.appendChild(add);
   state.tabs.forEach(t=>{
     const tab=el('div','rtab'+(t.id===state.activeTab?' active':''));
@@ -2883,6 +3008,10 @@ window.POLARIS_DOCS = {
   register: function(path){ return registerDocFile(path); },
   /* 新建一个 .http.mock（= 一套 mock 接口）：侧栏与管理页共用同一条流程 */
   newMock: function(){ return newMockFlow(); },
+  /* 「+」→ 新建 mock：开一份未保存的草稿浮层，保存时才问放哪儿 */
+  newMockDraft: function(){ return newMockDraft(); },
+  /* 编辑器保存「未绑定磁盘的 mock」时回调这里：弹位置对话框 → 写文件 → 挂进侧栏 */
+  saveNewMock: function(text,opts){ return saveNewMock(text,opts); },
   /* S2.3：源码视图点「▭」→ 在表单里打开这一段 */
   openInForm: function(path,info){ return openInFormForDoc(path,info); },
   /* S2.3：表单右上角「</>」→ 在源码里定位这一段 */

@@ -203,7 +203,18 @@
 .pa-root .rtab .tx{width:16px;height:16px;border-radius:4px;display:inline-flex;align-items:center;justify-content:center;font-size:13px;color:var(--dimmer);flex:none}
 .pa-root .rtab .tx:hover{color:var(--ink);background:var(--surface-3)}
 .pa-root .tab-add{position:sticky;left:0;z-index:2;flex:none;width:38px;display:inline-flex;align-items:center;justify-content:center;color:var(--dim);font-size:18px;border-right:1px solid var(--line);background:var(--bg-2)}
-.pa-root .tab-add:hover{color:var(--brand);background:var(--surface)}
+.pa-root .tab-add:hover,.pa-root .tab-add.on{color:var(--brand);background:var(--surface)}
+/* 「+」的菜单：新建请求 / 新建 mock。fixed 定位，避免被 .tabbar 的 overflow 裁掉 */
+.pa-root .tabadd-menu{position:fixed;z-index:60;display:none;min-width:246px;padding:5px;
+  background:var(--surface-2);border:1px solid var(--line-2);border-radius:var(--r);
+  box-shadow:0 18px 40px -12px rgba(0,0,0,.7)}
+.pa-root .tabadd-menu.open{display:block}
+.pa-root .tabadd-item{display:flex;width:100%;gap:9px;align-items:flex-start;text-align:left;padding:8px 10px;border-radius:var(--r-sm)}
+.pa-root .tabadd-item:hover{background:var(--surface-3)}
+.pa-root .tabadd-item .i{flex:none;width:18px;font-size:14px;line-height:16px;color:var(--brand);text-align:center}
+.pa-root .tabadd-item .tx{display:flex;flex-direction:column;gap:2px;min-width:0}
+.pa-root .tabadd-item .tx b{font-size:12.5px;font-weight:600;color:var(--ink)}
+.pa-root .tabadd-item .tx small{font-size:11px;color:var(--dim);line-height:1.4;white-space:normal}
 
 .pa-root .reqbar{display:flex;gap:8px;padding:10px 12px;border-bottom:1px solid var(--line);align-items:center}
 .pa-root .method-wrap{position:relative;flex:none}

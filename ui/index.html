@@ -38,6 +38,10 @@
 
       <section class="work">
         <div class="tabbar" id="tabbar"></div>
+        <!-- tabbar 左端「+」的菜单：新建请求 / 新建 mock。
+             不能放在 .tabbar 里 —— tabbar 是 overflow:auto，菜单会被裁掉，
+             所以挂成兄弟节点，用 position:fixed 按按钮位置贴上去。 -->
+        <div class="tabadd-menu" id="tabAddMenu"></div>
         <div class="reqbar">
           <div class="method-wrap">
             <button class="method-sel" id="methodSel"><span id="methodLabel">GET</span><span class="car">▼</span></button>

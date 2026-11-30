@@ -1633,6 +1633,12 @@
     setDoc(lines.join('\n'));
     S.dirty = true;
     reparse();
+    if (!S.path) {   /* 草稿：改动留在编辑器里，但写不进文件 —— 说清楚，别让人以为已经生效 */
+      setSaveState('dirty');
+      renderGutter();
+      toast('草稿还没保存：点「保存」选一个 collection，开关才会写进文件');
+      return;
+    }
     doSave(false);
     renderGutter();
   }
@@ -1653,6 +1659,7 @@
     setDoc(lines.join('\n'));
     S.dirty = true;
     reparse();
+    if (!S.path) { setSaveState('dirty'); toast('草稿还没保存：点「保存」选一个 collection，开关才会写进文件'); return; }
     doSave(false);
   }
 
@@ -2141,9 +2148,38 @@
     }
   }
 
+  /* 未绑定磁盘的 mock 保存：不走系统「另存为」，而是问「放哪个 collection」。
+   * 浮层是从 tabbar 的「+」开的，那时还没有文件；用户要先能改内容、后才决定落哪儿。
+   * 具体的位置对话框在 app.js（侧栏映射那边），这里只负责把结果绑回当前浮层。 */
+  async function saveNewMockFile() {
+    var api = window.POLARIS_DOCS;
+    if (!api || !api.saveNewMock) { setSaveState('err'); toast('保存通道没就绪：刷新后再试'); return false; }
+    setSaveState('busy');
+    var r = null;
+    try {
+      r = await api.saveNewMock(docText(), { name: S.name });
+    } catch (e) {
+      setSaveState('err', e);
+      toast('保存失败：' + esc(e && e.message || e));
+      return false;
+    }
+    if (!r || r.cancelled) { setSaveState('dirty'); return false; }   /* 用户取消：保持未保存，不报错 */
+    if (!r.ok) {
+      setSaveState('err', r);
+      toast('保存失败：' + esc(r.reason || '未知原因'));
+      return false;
+    }
+    await bindPath(r.path, r.dir || dirOf(r.path));
+    S.loadedText = S.text;
+    S.conflict = null;
+    await markDiskVersion();
+    renderConflictHint();
+    toast('已保存为 <b>' + esc(fileNameOf(r.path)) + '</b> ✓');
+    return afterSave(true);
+  }
+
   /* 绑定一个新的磁盘路径，刷新标题/目录，并重新扫描该目录 */
-  async function bindPath(p, dir) {
-    S.path = p;
+  async function bindPath(p, dir) {    S.path = p;
     S.dir = dir || dirOf(p);
     S.name = fileNameOf(p);
     if (E.name) E.name.textContent = S.name;
@@ -2173,12 +2209,15 @@
     E.save._ft = setTimeout(function () { E.save.classList.remove('flash'); }, 320);
   }
 
-  /* 保存：可反复点。未绑定磁盘 → 自动转「另存为」，绝不静默失败 */
+  /* 保存：可反复点。未绑定磁盘 → 自动转「另存为」，绝不静默失败。
+   * mock 例外：它问的是「放哪个 collection」（app.js 的 saveNewMock），不是系统另存为 ——
+   * 从「+」开出来的那份草稿没有任何路径，落盘位置要由侧栏映射决定才能挂上。 */
   async function doSave(manual) {
     clearTimeout(saveTimer);
     if (!S.path) {
-      if (manual) return await saveAs();
-      return false;
+      if (!manual) return false;
+      if (S.mode === 'mock') return await saveNewMockFile();
+      return await saveAs();
     }
     /* 外部改过就停手：自动保存绝不覆盖别人的改动，手动保存也先让用户选（见 resolveConflict） */
     if (S.conflict) {
@@ -2399,6 +2438,43 @@
     } catch (e) {
       return '';
     }
+  }
+
+  /* 开一份「有内容、没路径」的草稿（tabbar 的「+」→ 新建 mock 走这条）。
+   * 与 openContent 的纯内存分支不同：这里**不写工作目录副本** ——
+   * 用户的口径是「保存时才决定放到哪个 collection」，提前落盘等于替他做决定。
+   * 因此 S.path 保持 ''，保存时 doSave 会走 saveNewMockFile（问位置），不是系统另存为。 */
+  async function openDraft(mode, text, opts) {
+    opts = opts || {};
+    var m = mode === 'mock' ? 'mock' : 'http';
+    S.path = '';
+    S.dir = '';                                   /* 先清掉，否则 workspaceDir 会返回上一份的目录 */
+    S.dir = opts.dir || workspaceDir() || '';
+    S.mode = m;
+    S.name = opts.name || (m === 'mock' ? '未命名.http.mock' : '未命名.http');
+    setDoc(String(text == null ? '' : text));
+    S.dirty = true;                               /* 有内容但没落盘：直接显示「未保存」 */
+    S.savedAt = 0;
+    S.responses = {};
+    S.lastRun = {};
+    S.reqSig = '';
+    S.gutterSig = '';
+    S.saveCount = 0;
+    S.loadedText = '';
+    S.conflict = null;
+    S.mtime = null;
+    if (E.name) E.name.textContent = S.name;
+    if (E.path) { E.path.textContent = '尚未保存 · 点「保存」选放到哪'; E.path.title = ''; }
+    if (E.idle) E.idle.hidden = true;
+    try { await loadEnvs(S.dir); } catch (e) { }
+    reparse();
+    setSaveState('dirty');
+    renderConflictHint();
+    savePrefs();
+    enterMode();
+    if (ta) ta.focus();
+    maybeShowHelpOnce();
+    return true;
   }
 
   /* 载入一份「只有内容、没有路径」的文本（拖入 / 宿主 fileTransfer / 导入）：
@@ -3101,6 +3177,8 @@
       openInForm: openInForm,     /* S2.3：源码 → 表单，把这一段开成请求 tab */
       buildMultipart: buildMultipart, /* S8.1：表单模式的 multipart 发送复用同一份字节组装 */
       openContent: openContent,
+      /* 「+」→ 新建 mock：未绑定磁盘的草稿（保存时才问放到哪个 collection） */
+      openDraft: openDraft,
       /* mock：openPath 已经按扩展名自动切模式，这里额外给几个入口 */
       isMockPath: isMockPath,
       openHelp: function (mode) { openMockHelp(0, mode); },
