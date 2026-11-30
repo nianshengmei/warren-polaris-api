@@ -9,7 +9,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const VERSION = '1.1.4';
+const VERSION = '1.1.5';
 let pass = 0;
 function ok(name, fn) { fn(); pass++; console.log('  ok  ' + name); }
 function read(p) { return fs.readFileSync(path.join(root, p), 'utf8'); }
@@ -1171,6 +1171,25 @@ ok('mock：草稿不写开关（否则保存时把 # @disabled 一起带进文�
     'toggleRouteDisabled 要先拦住草稿，别改内容');
   assert(/function toggleCollectionDisabled\(\) \{\n    if \(!S\.path\)/.test(ed),
     'collection 开关同样先拦草稿');
+});
+
+ok('请求体 JSON：多色高亮 + 美化 / 压缩', () => {
+  const app = read('ui/app.js'), css = read('ui/app.css'), jv = read('ui/json-view.js');
+  /* 高亮复用响应「原始」视图那套 tok-* 配色，两处看起来才是同一件东西 */
+  assert(/hlJSON, parseFilter/.test(jv), 'json-view 要把 hlJSON 导出（请求体编辑框要用）');
+  assert(/function jsonHighlightEditor/.test(app), '要有高亮编辑框');
+  assert(/JV\.hlJSON\(s\)/.test(app), '上色必须走共享的 hlJSON，别自己再写一套正则');
+  assert(/hl-pre/.test(app) && /hl-ta/.test(app), '两层：<pre> 上色 + <textarea> 输入');
+  assert(/pre\.scrollTop=ta\.scrollTop/.test(app), '两层要同步滚动，否则滚动后整体错位');
+  assert(/\.pa-root \.hl-ta\{[^}]*color:transparent/.test(css), 'textarea 文字必须透明，只留光标');
+  assert(/\.pa-root \.hl-ta::selection\{[^}]*color:transparent/.test(css), '选区也不能把彩色文字盖成实色');
+  /* 美化 / 压缩都要真的过一遍 JSON.parse：顺带做语法校验，非法就只报错不改内容 */
+  assert(/function transformJson\(kind\)/.test(app), '要有 transformJson');
+  assert(/JSON\.stringify\(JSON\.parse\(src\),null,kind==='pretty'\?2:0\)/.test(app), 'pretty=2 空格 / min=0');
+  assert(/mk\('美化'/.test(app) && /mk\('压缩'/.test(app), '两个按钮都要在 Body 工具条上');
+  /* 旧版「格式化」只改 t.body、不重画，光标和撤销都会丢 */
+  assert(!/el\('button','tool','格式化'\)/.test(app), '不再用只改数据不重画的旧格式化按钮');
+  assert(/execCommand\('insertText'/.test(app), '整篇替换走 execCommand，Ctrl+Z 还能撤回去');
 });
 
 console.log('\n' + pass + ' checks passed');

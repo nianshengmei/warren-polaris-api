@@ -7,18 +7,23 @@
 
 ---
 
-## ★ 最新进展（2026-11-30，来不及看全文就先读这段）
+## ★ 最新进展（2026-11-30 15:00，来不及看全文就先读这段）
 
-`main` = `564ddc4`，CI（ubuntu / windows / macos 三平台 `cargo build --locked`）**全绿**。
+`main` 提交见 `git log -1`；**版本 1.1.5**，CI（ubuntu / windows / macos 三平台 `cargo build --locked`）全绿。
+（下面这段写于 1.1.0 之前，版本号/提交号已过期，历史背景仍有效。）
 
-- **mock 已并入 `main`**：`feat(mock)` + `fix(mock)` 两个提交，`.http.mock` 变成真能被访问的本地接口服务。
+- **1.1.5 新增请求体 JSON 上色 + 美化/压缩**（`ui/app.js` 的 `jsonHighlightEditor` / `transformJson`、
+  `ui/app.css` 的 `.hl-edit/.hl-pre/.hl-ta`、`ui/json-view.js` 导出 `hlJSON`）。
+  高亮是「透明字 textarea 叠在彩色 pre 上」，两层必须 `font-family:inherit` —— pre 的 UA 默认是
+  `monospace`，和 `.pa-root` 的 `--mono` 不是一套字形，漏了这条就会整体错行（`verify-ui/check-json-body.mjs` 第一条就钉这个）。
+  整篇替换走 `execCommand('insertText')`，所以美化后 `Ctrl+Z` 能撤回。
+- 测试面：`node tools/all.mjs` = **20 个文件**，`tools/verify.mjs` = **83** 项，
+  `verify-ui/check-json-body.mjs` = **22** 项（真浏览器，含两层字体一致 / 滚动同步 / 撤销）。
+- **mock 已并入 `main`**：`.http.mock` 变成真能被访问的本地接口服务。
   设计在 `docs/design-mock.md`，实现在 `backend/src/mock.rs` + `ui/mock-routes.js` / `mock-panel.js` / `mock-tutorial.js`。
-- 版本号仍是 **1.0.0**（mock 属 1.1.0，发版时才动那五处版本位）。**没发过 release。**
-- 测试面比下文写的多：`node tools/all.mjs` = **19 个文件**（不是 14），`tools/verify.mjs` = **75** 项，
-  `verify-ui/check-mock.mjs` = **47** 项（真浏览器 + 真请求到 8787）。
 - ⚠ **已知未修**：`backend/src/main.rs` 的 `default_results_dir()` 在 `DBX_PLUGIN_DATA_DIR`
   分支里又 join 了一次 `com.warren.polaris.api`，形成 `.../<id>/<id>/results`；
-  老结果点详情会报「不存在」。建议单独出 **1.0.1** 修，别混进 1.1.0。
+  老结果点详情会报「不存在」。
 - 踩坑：mock 浮层首次进入 420 ms 后会自动弹教程（`maybeShowHelpOnce`），
   e2e 里要「先断言它会弹，再关掉」，否则遮罩吃掉后续点击。
 

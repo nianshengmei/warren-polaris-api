@@ -5,7 +5,7 @@
  *   - 持久化走 DBXBridge.storage（声明 host.storage），降级内存；
  *   - 去 router/currentView 依赖（DBX 单视图）。
  * IIFE 启动；依赖：window.POLARIS_CORE（$ $$ uid esc el METHODS bytes ms methodColor setStatus toast copy fmtDate BINARY tryJSON）
- *           window.POLARIS_JV（getByPath collectPaths viewRaw viewObject viewTable toggleRawWrap filterBar configureViewHost）
+ *           window.POLARIS_JV（getByPath collectPaths viewRaw hlJSON viewObject viewTable toggleRawWrap filterBar configureViewHost）
  *           window.DBXBridge（storage ready）
  */
 (function () {
@@ -1596,7 +1596,90 @@ function mpEditor(rows,opts){
   function rebuild(){ wrap.innerHTML=''; ensureBlank(); rows.forEach(r=>wrap.appendChild(rowEl(r))); }
   rebuild(); return wrap;
 }
+/* ===== JSON 体编辑框：多色高亮 + 美化 / 压缩 =====
+ * 高亮的做法是「透明字的 <textarea> 叠在彩色 <pre> 上」——不引第三方编辑器，
+ * 原生输入、选区、Ctrl+Z、输入法全还是浏览器自己那套；两层字体和内边距一致就不会错行。
+ * 超过 MAX_HL 就不上色了：整篇正则重排会拖慢输入，那时候退化成普通文本框更划算。 */
+const MAX_HL = 200 * 1024;
+let bodyEd = null;          /* 当前 JSON 编辑框实例；工具按钮和快捷键都从这里拿 */
+
+/* 解析失败时尽量给出「第几行」：Chromium 的 message 里带 position 或 line */
+function jsonErr(text){
+  try{ JSON.parse(text); return null; }
+  catch(e){
+    const msg=String(e&&e.message||e);
+    const m=/line (\d+)/.exec(msg), p=/position (\d+)/.exec(msg);
+    const line=m?Number(m[1]):(p?String(text).slice(0,Number(p[1])).split('\n').length:0);
+    return {line:line,msg:msg};
+  }
+}
+function paintJsonState(text){
+  const box=document.getElementById('jsonState'); if(!box) return;
+  if(!String(text).trim()){ box.className='json-state'; box.textContent=''; box.title=''; return; }
+  const e=jsonErr(text);
+  box.className='json-state '+(e?'bad':'ok');
+  box.textContent=e?('✗ '+(e.line?'第 '+e.line+' 行':'语法错误')):'✓ JSON';
+  box.title=e?e.msg:'语法没问题，可以发送';
+}
+function jsonHighlightEditor(t,host){
+  const wrap=el('div','hl-edit');
+  const pre=el('pre','hl-pre'); pre.setAttribute('aria-hidden','true');
+  const ta=el('textarea','hl-ta'); ta.spellcheck=false; ta.wrap='off'; ta.value=t.body||'';
+  wrap.append(pre,ta); host.appendChild(wrap);
+
+  function paint(){
+    const s=ta.value;
+    if(!s){ pre.innerHTML='<span class="hl-ph">{\n  &quot;key&quot;: &quot;value&quot;\n}</span>'; return; }
+    /* 末尾是换行时 <pre> 不会留出那一行，补一个空格，否则最后一行会比光标矮一截 */
+    pre.innerHTML = s.length>MAX_HL ? esc(s) : (JV.hlJSON(s) + (s.endsWith('\n')?' ':''));
+  }
+  function sync(){ pre.scrollTop=ta.scrollTop; pre.scrollLeft=ta.scrollLeft; }
+  function commit(){ t.body=ta.value; markDirty(t); persist(); paint(); sync(); paintJsonState(ta.value); }
+
+  ta.addEventListener('input',commit);
+  ta.addEventListener('scroll',sync);
+  ta.addEventListener('keydown',e=>{
+    if(e.key==='Tab'){ e.preventDefault(); ta.setRangeText('  ',ta.selectionStart,ta.selectionEnd,'end'); commit(); return; }
+    /* 顺手给个快捷键，和「美化 / 压缩」两个按钮等价 */
+    if((e.ctrlKey||e.metaKey)&&e.shiftKey){
+      const k=e.key.toLowerCase();
+      if(k==='f'||k==='m'){ e.preventDefault(); transformJson(k==='f'?'pretty':'min'); }
+    }
+  });
+  paint(); sync(); paintJsonState(ta.value);
+
+  return {
+    el:wrap,
+    /* 整篇替换：先全选再 execCommand 插入 —— 这样「美化」也能 Ctrl+Z 撤回去。
+       execCommand 万一不可用（非 Chromium 宿主）就退回直接赋值 + 手动派发 input。 */
+    replace(text,caret){
+      ta.focus();
+      let done=false;
+      try{ ta.select(); done=document.execCommand('insertText',false,text); }catch(err){ done=false; }
+      if(!done){ ta.value=text; ta.dispatchEvent(new Event('input',{bubbles:true})); }
+      const p=caret==='end'?ta.value.length:0;
+      ta.setSelectionRange(p,p);
+      sync();
+    }
+  };
+}
+/* pretty=2 空格重排 / min=压成一行，都走 JSON.parse→stringify，顺带做了语法校验 */
+function transformJson(kind){
+  const t=activeTab(), ed=bodyEd; if(!t||!ed) return;
+  const src=t.body||'';
+  const word=kind==='pretty'?'美化':'压缩';
+  if(!src.trim()){ setStatus('Body 是空的，没什么可'+word,'warn'); return; }
+  let out;
+  try{ out=JSON.stringify(JSON.parse(src),null,kind==='pretty'?2:0); }
+  catch(e){ setStatus('JSON 有语法错误，先修好再'+word+'：'+(e&&e.message||e),'err'); return; }
+  if(out===src){ setStatus(kind==='pretty'?'已经是排好的样子':'已经是压缩过的样子','ok'); return; }
+  const n=s=>new TextEncoder().encode(s).length;
+  const a=n(src), b=n(out);
+  ed.replace(out,kind==='pretty'?0:'end');
+  setStatus(word+'完成：'+a+' → '+b+' 字节'+(b<a?'（省 '+Math.round((a-b)/a*100)+'%）':''),'ok');
+}
 function renderBodyEditor(pane,t){
+  bodyEd=null;
   const bar=el('div','body-bar'); const seg=el('div','seg');
   const H=window.POLARIS_HTTP;
   [['none','无'],['json','JSON'],['text','文本'],['form','Form'],['multipart','文件']].forEach(([v,l])=>{
@@ -1617,7 +1700,13 @@ function renderBodyEditor(pane,t){
     seg.appendChild(b);
   });
   bar.appendChild(seg); bar.appendChild(el('div','sp'));
-  if(t.bodyType==='json'){ const fmt=el('button','tool','格式化'); fmt.onclick=()=>{ try{ t.body=JSON.stringify(JSON.parse(t.body),null,2); renderReqEditor(); persist(); setStatus('JSON 已格式化','ok'); }catch(e){ setStatus('JSON 无效：'+e.message,'err'); } }; bar.appendChild(fmt); }
+  if(t.bodyType==='json'){
+    const mk=(label,title,kind)=>{ const b=el('button','tool',label); b.title=title;
+      b.onclick=()=>transformJson(kind); bar.appendChild(b); };
+    mk('美化','按 2 空格缩进重排（Ctrl/⌘+Shift+F）','pretty');
+    mk('压缩','去掉全部空白，压成一行（Ctrl/⌘+Shift+M）','min');
+    const st=el('span','json-state'); st.id='jsonState'; bar.appendChild(st);
+  }
   pane.appendChild(bar);
   if(t.bodyType==='none'){ pane.appendChild(el('div','body-none','该请求没有 Body。<br>选择 JSON / 文本 / Form 以编辑请求体。')); }
   else if(t.bodyType==='form'){ const host=el('div'); host.style.cssText='height:calc(100% - 49px);overflow:auto'; host.appendChild(kvEditor(t.formBody,{kPlace:'字段名',vPlace:'字段值',onChange:()=>{markDirty(t);persist();}})); pane.appendChild(host); }
@@ -1631,8 +1720,9 @@ function renderBodyEditor(pane,t){
     }}));
     pane.appendChild(host);
   }
+  else if(t.bodyType==='json'){ bodyEd=jsonHighlightEditor(t,pane); }
   else{
-    const ta=el('textarea','code'); ta.spellcheck=false; ta.placeholder=t.bodyType==='json'?'{\n  "key": "value"\n}':'原始请求体…'; ta.value=t.body; ta.style.height='calc(100% - 49px)';
+    const ta=el('textarea','code'); ta.spellcheck=false; ta.placeholder='原始请求体…'; ta.value=t.body; ta.style.height='calc(100% - 49px)';
     ta.addEventListener('input',()=>{ t.body=ta.value; markDirty(t); persist(); });
     ta.addEventListener('keydown',e=>{ if(e.key==='Tab'){ e.preventDefault(); const s=ta.selectionStart,en=ta.selectionEnd; ta.value=ta.value.slice(0,s)+'  '+ta.value.slice(en); ta.selectionStart=ta.selectionEnd=s+2; t.body=ta.value; } });
     pane.appendChild(ta);

@@ -746,5 +746,6 @@ function filterBar(stateObj,onChange,availableFields){
   return wrap;
 }
 
-window.POLARIS_JV = { configureViewHost, getByPath, collectPaths, toggleRawWrap, viewRaw, parseFilter, viewObject, viewTable, filterBar };
+/* hlJSON 也导出去：请求体编辑框要拿它给正在敲的 JSON 上色（同一套配色，两边看起来才是一件东西） */
+window.POLARIS_JV = { configureViewHost, getByPath, collectPaths, toggleRawWrap, viewRaw, hlJSON, parseFilter, viewObject, viewTable, filterBar };
 })();

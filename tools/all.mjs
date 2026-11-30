@@ -26,6 +26,7 @@ const files = [
   'tools/mock-parse.test.mjs',
   'tools/mock-routes.test.mjs',
   'tools/mock-tutorial.test.mjs',
+  'tools/json-hl.test.mjs',
 ];
 
 let failed = 0;
