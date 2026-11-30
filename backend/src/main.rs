@@ -31,8 +31,16 @@
 //   mock/reload            换路由表（文件保存后热重载，不重启服务）
 //   mock/status            服务状态 + 增量访问日志
 //   mock/clearLog          清空访问日志
+//
+// 局域网分享（1.2.0）：
+//   share/start            起监听（哑管道，零密码学；见 share.rs 文件头）
+//   share/stop             停监听，释放端口
+//   share/status           服务状态 + inbox 积压数
+//   share/inbox            UI 拉待处理写请求（有分享时每 ~800ms 一次）
+//   share/resolve          UI 处理完一条：写结果 + 删 inbox 文件
 
 mod mock;
+mod share;
 
 use std::collections::HashMap;
 use std::fs;
@@ -97,6 +105,16 @@ impl PluginHandler for PolarisApi {
                 Ok(mock::status(since))
             }
             "mock/clearLog" => Ok(mock::clear_log()),
+            "share/start" => handle_share_start(params),
+            "share/stop" => Ok(share::stop()),
+            "share/status" => Ok(share::status()),
+            "share/inbox" => Ok(share::list_inbox()),
+            "share/resolve" => {
+                let id = param_str(&params, "id").unwrap_or("");
+                let sid = param_str(&params, "shareId").unwrap_or("");
+                let result = params.get("result").cloned().unwrap_or_else(|| json!({}));
+                Ok(share::resolve(id, sid, result))
+            }
             _ => Err(PluginError::method_not_found(method)),
         }
     }
@@ -904,6 +922,17 @@ fn handle_mock_start(params: Value) -> Result<Value, PluginError> {
     let port = params.get("port").and_then(Value::as_u64).unwrap_or(8787) as u16;
     let routes = params.get("routes").cloned().unwrap_or(Value::Array(vec![]));
     mock::start(host, port, routes).map_err(|e| PluginError::new(-32000, format!("启动 mock 服务失败：{e}")))
+}
+
+/// 分享服务默认绑 0.0.0.0（要让局域网进来），端口 17878，占用就报错不静默顺延
+/// —— 端口静默漂移会让所有人的地址簿立刻失准（docs/design-lan-share.md §2.1）。
+fn handle_share_start(params: Value) -> Result<Value, PluginError> {
+    let host = param_str(&params, "host").unwrap_or("0.0.0.0");
+    let port = params.get("port").and_then(Value::as_u64).unwrap_or(17878) as u16;
+    let root = param_str(&params, "root").unwrap_or("");
+    let fallback = params.get("fallback").and_then(Value::as_bool).unwrap_or(false);
+    share::start(host, port, root, fallback)
+        .map_err(|e| PluginError::new(-32000, format!("启动分享服务失败：{e}")))
 }
 
 /* ===================== HTTP 请求（原有逻辑） ===================== */

@@ -27,6 +27,25 @@
 - 踩坑：mock 浮层首次进入 420 ms 后会自动弹教程（`maybeShowHelpOnce`），
   e2e 里要「先断言它会弹，再关掉」，否则遮罩吃掉后续点击。
 
+### 1.2.0 局域网分享：设计已定，未动代码
+
+完整设计在 **`docs/design-lan-share.md`**（唯一入口，先读它）。三条已定决策：IP/端口都可改、
+成员名单用 userId + RSA-2048 互验、全部走 HTTP。
+
+**两条硬约束（不看会走弯路）**：
+1. **签名必须在 UI 层用 WebCrypto，不能在 Rust 做**。本机没有 cargo，任何新 Rust 依赖都会改
+   `Cargo.lock`，CI 的 `--locked` 直接全红（v0.9.0 首跑就是这么挂的）。实测 `verify-ui/_probe-crypto.mjs`：
+   file:// 下 `isSecureContext=true`，RSA-2048 生成 279ms / 签名 3ms / 验签 <1ms，够用且零依赖。
+2. **出站请求不能走 UI 的 `fetch`**：宿主若是 https origin 会被 mixed content 拦，file:// 会撞 CORS。
+   一律走 Rust 的 `reqwest`（已有依赖），UI 只算签名、验签名。
+
+Rust 的定位是**哑管道**（监听 / token 门禁 / 返回静态制品 / 写请求落 `inbox/`），
+UI 是**唯一权威层**（验 RSA、维护锁表、分配 seq、写快照）。所以 `/commit`、`/lock`、`/members`
+全是异步：`202 {commitId}` + 轮询 `GET /commit/<id>`——这样不需要任何 Rust↔UI 的同步等待原语，
+`mock.rs` 那套线程模型原样能抄。
+
+分期 P1 只读跑通 → P2 版本+锁 → P3 长轮询+冲突 → P4 踢人+tombstone。**每期都要能单独装。**
+
 ---
 
 ## 0. 一句话现状

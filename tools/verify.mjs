@@ -1192,4 +1192,85 @@ ok('请求体 JSON：多色高亮 + 美化 / 压缩', () => {
   assert(/execCommand\('insertText'/.test(app), '整篇替换走 execCommand，Ctrl+Z 还能撤回去');
 });
 
+/* ---------- 1.2.0 局域网分享：身份层与签名层 ----------
+ * 这两层是整套分享的地基，地基错了后面全白做。所以这里钉死几条「改了就出事」的约定，
+ * 而不是只检查文件存在。 */
+ok('lan-identity.js / lan-sign.js 存在且挂到 window', () => {
+  const id = read('ui/lan-identity.js');
+  const sg = read('ui/lan-sign.js');
+  assert(/root\.POLARIS_LAN_ID = api/.test(id), 'lan-identity 要挂 POLARIS_LAN_ID');
+  assert(/root\.POLARIS_LAN_SIGN = api/.test(sg), 'lan-sign 要挂 POLARIS_LAN_SIGN');
+  assert(/module\.exports = api/.test(id) && /module\.exports = api/.test(sg), 'Node 里要能 require（自测靠它）');
+  const html = read('ui/index.html');
+  assert(/src="\.\/lan-identity\.js"/.test(html), 'index.html 要加载 lan-identity.js');
+  assert(/src="\.\/lan-sign\.js"/.test(html), 'index.html 要加载 lan-sign.js');
+  assert(html.indexOf('lan-identity.js') < html.indexOf('./app.js'), '身份层要在 app.js 之前加载');
+});
+
+ok('身份文件绝不存明文口令', () => {
+  const id = read('ui/lan-identity.js');
+  /* 这是整套设计的第一条铁律：明文口令落盘 = 备份/同步盘/同机其他账户全都能读 */
+  assert(!/pass:\s*(String\()?o\.pass/.test(id), '不能把明文口令直接写进 userinfo');
+  assert(!/password:\s*String\(/.test(id), '不能有 password 字段');
+  assert(/pass:\s*\{\s*kdf:/.test(id), 'pass 字段只能存派生参数 {kdf, iterations, salt, verifier}');
+  assert(/verifier: b64\(d\.verifier\)/.test(id), '存的是 verifier，不是口令本身');
+});
+
+ok('私钥必须加密后才落盘', () => {
+  const id = read('ui/lan-identity.js');
+  assert(/privEnc/.test(id), '私钥封装字段叫 privEnc');
+  assert(/AES-GCM/.test(id), '私钥用 AES-GCM 封装');
+  assert(/function sealPrivate/.test(id) && /function openPrivate/.test(id), '封/解要有独立函数');
+  /* 换口令不能动身份：verifier 变了但 userId / 公钥 / 指纹必须保持 */
+  assert(/(?:const|var|let) next = JSON\.parse\(JSON\.stringify\(info\)\)/.test(id), '换口令要复制原身份再改，别原地改');
+  assert(!/next\.userId\s*=/.test(id), '换口令不能改 userId');
+  assert(!/next\.fingerprint\s*=/.test(id), '换口令不能改指纹');
+});
+
+ok('口令派生参数不能调低', () => {
+  const id = read('ui/lan-identity.js');
+  const sg = read('ui/lan-sign.js');
+  assert(/KDF_ITER = 200000/.test(id), '身份层 PBKDF2 至少 20 万轮');
+  assert(/KDF_ITER = 200000/.test(sg), '配对层 PBKDF2 至少 20 万轮');
+  assert(/deriveBits\([\s\S]{0,120}512\)/.test(id), '要派生 512 bit（前 32 KEK / 后 32 verifier），不能只用一段');
+});
+
+ok('公钥指纹只认 kty/n/e', () => {
+  const id = read('ui/lan-identity.js');
+  assert(/kty: String\(jwk\.kty\), n: String\(jwk\.n\)/.test(id.replace(/\s+/g, ' ')) ||
+    /e: String\(jwk\.e\), kty: String\(jwk\.kty\), n: String\(jwk\.n\)/.test(id),
+    '规范化 JSON 只能取 kty/n/e 且键按字典序，否则不同实现算出的指纹会飘');
+  assert(/slice\(0, 32\)/.test(id), '指纹取 sha256 前 32 hex');
+});
+
+ok('canonical 请求串的字段顺序不能变', () => {
+  const sg = read('ui/lan-sign.js');
+  /* 顺序：METHOD / path / query / user / ts / nonce / bodyHash，join('\n') */
+  assert(/String\(p\.method[\s\S]{0,90}String\(p\.path[\s\S]{0,90}canonicalQuery\(p\.query\)[\s\S]{0,90}String\(p\.user[\s\S]{0,90}String\(p\.ts[\s\S]{0,90}String\(p\.nonce[\s\S]{0,60}bodyHash[\s\S]{0,30}\.join\('\\n'\)/.test(sg),
+    'canonical 七段顺序必须与文档 §7.2 一致');
+  assert(/sha256Hex\(bodyBytes/.test(sg), 'body 只进 hash，不把原文塞进 canonical');
+});
+
+ok('防重放的边界条件', () => {
+  const sg = read('ui/lan-sign.js');
+  assert(/CLOCK_SKEW = 120000/.test(sg), '时钟窗口 120 秒');
+  assert(/NONCE_TTL = 300000/.test(sg), 'nonce 缓存 5 分钟');
+  /* 踩过的坑：Map.set 不改变已存在键的插入顺序，过期后不 delete 会让 sweep 提前停 */
+  assert(/seen !== undefined\) map\.delete\(key\)/.test(sg), '过期 nonce 要先 delete 再 set，保住插入序');
+  assert(/NONCE_MAX = 5000/.test(sg), '要有容量上限，否则长时间运行会涨');
+});
+
+ok('名单验签必须用本地已信任的公钥', () => {
+  const sg = read('ui/lan-sign.js');
+  assert(/@param publicJwk 本地已信任的公钥/.test(sg), 'verifyJson 的参数注释要写明来源');
+  assert(!/obj\.publicJwk/.test(sg), '绝不能从待验对象里取 publicJwk 去验它自己');
+});
+
+ok('局域网分享设计文档在', () => {
+  const d = read('docs/design-lan-share.md');
+  assert(d.length > 8000, 'design-lan-share.md 太短，可能没写完');
+  assert(d.indexOf('单写者 + 签名 + 单调 seq') > 0, '名单一致性口径要写进去');
+  assert(d.indexOf('哑管道') > 0, 'Rust/UI 分工要写明');
+});
+
 console.log('\n' + pass + ' checks passed');

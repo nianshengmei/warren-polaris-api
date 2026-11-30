@@ -27,6 +27,8 @@ const files = [
   'tools/mock-routes.test.mjs',
   'tools/mock-tutorial.test.mjs',
   'tools/json-hl.test.mjs',
+  'tools/lan-identity.test.mjs',
+  'tools/lan-sign.test.mjs',
 ];
 
 let failed = 0;
