@@ -235,6 +235,9 @@ async function refreshDocs(quiet){
     }
     if(sync.conflicts){ renderTabs(); renderConflictBar(); }
     const head=$('.side-head .t'); if(head) head.title=DOCS.dir;
+    /* 文件变了，路由表也变了：让 mock 侧重算并热重载（服务没开就只更新统计）。
+     * 内部有节流，refreshDocs 被频繁触发也不会把 sidecar 打爆。 */
+    if(window.POLARIS_MOCKPAGE) { try{ window.POLARIS_MOCKPAGE.refresh(); }catch(e){} }
     return true;
   }catch(e){
     if(!quiet) setStatus('读取侧栏文件失败：'+(e.message||e),'warn');
@@ -840,6 +843,22 @@ async function openSourceForFile(g){
   if(!ok) setStatus('打开 .http 源码失败：文件可能已被移动','warn');
 }
 
+/* mock 文件里的「路由项」：开同一个浮层（mock 模式）并滚到那一段。
+ * 不新开「另一种 tab」——浮层的容器、行号、折叠、自动保存都复用一套。 */
+async function openMockAt(path, r){
+  const E=window.POLARIS_EDITOR;
+  if(!E||!E.openPath) return;
+  const line = r && r.httpSource ? r.httpSource.line : 0;
+  try{
+    if(E.state && E.state.path===path && E.state.mode==='mock'){
+      if(line) E.gotoLine(line, 0);
+      return;
+    }
+    const ok = await E.openPath(path);
+    if(ok && line) setTimeout(()=>{ try{ E.gotoLine(line, 0); }catch(e){} }, 120);
+  }catch(e){ setStatus('打开 mock 文件失败：文件可能已被移动','warn'); }
+}
+
 /* ---------- 拖拽：文件归位与排序（S2.5d） ----------
  * 只改映射，不碰文件。三种落点：
  *   · 文件夹头        → 归入该文件夹（追加到末尾）
@@ -970,15 +989,16 @@ function renderFileGroup(g,q,stat){
     stat.total+=g.requests.length;
     if(q && !matched.length && !g.name.toLowerCase().includes(q)) return null;
     const list=q?matched:g.requests; stat.shown+=list.length;
-    const gEl=el('div','group'+(g.collapsed&&!q?' collapsed':''));
+    const isMock=g.kind==='mock';
+    const gEl=el('div','group'+(g.collapsed&&!q?' collapsed':'')+(isMock?' mock-group':''));
     const head=el('div','group-head');
-    head.innerHTML=`<span class="caret">▼</span><span class="gname">${esc(g.name)}</span><span class="gcount">${g.requests.length}</span>`;
+    head.innerHTML=`<span class="caret">▼</span>${isMock?'<span class="mock-tag">MOCK</span>':''}<span class="gname">${esc(g.name)}</span><span class="gcount">${g.requests.length}</span>`;
     if(g.error){ head.title='解析失败：'+g.error; head.querySelector('.gcount').textContent='!'; }
     else if(g.path){ head.title=g.path; }
     const act=el('span','gact');
     /* 文件 → 源码：这是浮层现在唯一的入口（浮层里已经没有文件列表） */
     if(DOCS.enabled&&g.path){
-      const src=el('button','x src','&lt;/&gt;'); src.title='在 .http 源码里打开这个文件';
+      const src=el('button','x src','&lt;/&gt;'); src.title=isMock?'在 mock 浮层里打开这个文件':'在 .http 源码里打开这个文件';
       src.onclick=e=>{e.stopPropagation();openSourceForFile(g);};
       act.appendChild(src);
     }
@@ -1001,7 +1021,7 @@ function renderFileGroup(g,q,stat){
       item.innerHTML=`<span class="mb ${methodColor(r.method)}">${r.method}</span><span class="rn">${esc(r.name)}</span>`;
       const rn=el('button','rx rr','✎'); rn.title='重命名'; rn.onclick=e=>{e.stopPropagation();renameSaved(g,r);};
       const x=el('button','rx','✕'); x.title='删除'; x.onclick=e=>{e.stopPropagation();deleteSaved(g,r);};
-      item.append(rn,x); item.onclick=()=>openSaved(r);
+      item.append(rn,x); item.onclick=()=> isMock?openMockAt(g.path,r):openSaved(r);
       const nameEl=item.querySelector('.rn');
       if(nameEl) nameEl.ondblclick=e=>{ e.stopPropagation(); renameSaved(g,r); };
       /* 拖拽：同一文件内调顺序 = 整段搬移（S2.5d）；跨文件搬段仍不做（会丢注释，留 1.0.1） */
@@ -2686,6 +2706,15 @@ async function initApi(){
   } catch (e) { /* 老宿主没有这个方法：忽略，不影响其它功能 */ }
   /* 文件真源：把侧栏数据从 storage 切到资源目录（含一次性迁移）。失败则保持旧路径可用。 */
   await initDocs();
+  /* mock：路由表由 UI 汇总后下发给 sidecar（sidecar 不认 .http 语法）。 */
+  if(window.POLARIS_MOCKPAGE){
+    window.POLARIS_MOCKPAGE.init({
+      invoke: function(m,p){ return DBX.invoke(m,p||{}); },
+      files: function(){ return DOCS.files||[]; }
+    });
+    const mb=$('#mockBtn');
+    if(mb) mb.onclick=function(){ window.POLARIS_MOCKPAGE.toggle(); renderSidebar(); };
+  }
   const main=$('#main'); if(main) main.classList.toggle('collapsed',ui.sideCollapsed);
   applyLayout();
   applyProxyBtn();
@@ -2797,6 +2826,11 @@ window.POLARIS_DOCS = {
   openInForm: function(path,info){ return openInFormForDoc(path,info); },
   /* S2.3：表单右上角「</>」→ 在源码里定位这一段 */
   openInSource: function(){ return openSourceForTab(); },
+  /* mock：管理页与浮层要读「当前挂载了哪些文件」和发 sidecar 命令 */
+  files: function(){ return DOCS.files || []; },
+  invoke: function(method, params){
+    try{ return DBX.invoke(method, params||{}); }catch(e){ return Promise.reject(e); }
+  },
   setDir: async function(dir){
     dir=String(dir||'').trim();
     if(!DOCS.enabled||!dir||dir===DOCS.dir) return false;

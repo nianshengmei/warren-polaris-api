@@ -26,6 +26,13 @@
 //   ws/send                往连接里发一条消息
 //   ws/close               断开连接
 //   ws/list                列出还活着的连接（UI 重载后清点用）
+//   mock/start             起 mock 服务（127.0.0.1:8787 起，占用则 +1）
+//   mock/stop              停监听，释放端口
+//   mock/reload            换路由表（文件保存后热重载，不重启服务）
+//   mock/status            服务状态 + 增量访问日志
+//   mock/clearLog          清空访问日志
+
+mod mock;
 
 use std::collections::HashMap;
 use std::fs;
@@ -80,6 +87,16 @@ impl PluginHandler for PolarisApi {
             "ws/send" => handle_ws_send(params),
             "ws/close" => handle_ws_close(params),
             "ws/list" => handle_ws_list(),
+            "mock/start" => handle_mock_start(params),
+            "mock/stop" => Ok(mock::stop()),
+            "mock/reload" => Ok(mock::reload(
+                params.get("routes").cloned().unwrap_or(Value::Array(vec![])),
+            )),
+            "mock/status" => {
+                let since = params.get("since").and_then(Value::as_u64).unwrap_or(0);
+                Ok(mock::status(since))
+            }
+            "mock/clearLog" => Ok(mock::clear_log()),
             _ => Err(PluginError::method_not_found(method)),
         }
     }
@@ -874,6 +891,18 @@ fn handle_reveal_dir(params: Value) -> Result<Value, PluginError> {
         Ok(_) => Ok(json!({ "ok": true, "dir": target })),
         Err(e) => Err(io_err("打开文件管理器失败", e)),
     }
+}
+
+/* ===================== mock 服务 =====================
+ * 路由表由 UI 解析 .http.mock 后下发（UI 才有那套解析器），这里只做「查表 + 回包」。
+ * 两套语法解析器必然漂移，所以 Rust 侧一行 .http 语法都不认——这条边界别破。
+ */
+
+fn handle_mock_start(params: Value) -> Result<Value, PluginError> {
+    let host = param_str(&params, "host").unwrap_or("127.0.0.1");
+    let port = params.get("port").and_then(Value::as_u64).unwrap_or(8787) as u16;
+    let routes = params.get("routes").cloned().unwrap_or(Value::Array(vec![]));
+    mock::start(host, port, routes).map_err(|e| PluginError::new(-32000, format!("启动 mock 服务失败：{e}")))
 }
 
 /* ===================== HTTP 请求（原有逻辑） ===================== */

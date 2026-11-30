@@ -240,6 +240,49 @@
     interface: 'wpa 接口身份，用于关联调用历史'
   };
 
+  /* ---- mock 模式（.http.mock）----
+   * 一个 .http.mock = 一个 collection，每个 ### 段是一条 mock 路由。
+   * 语法与 .http 完全同构，只是「空行之后写的是响应体」而不是请求体。
+   * 三个指令：
+   *   # @status 201     响应状态码，默认 200
+   *   # @delay 120      延迟毫秒，默认 0
+   *   # @disabled       段内=关这条；第一个 ### 之前=关整个 collection
+   *
+   * 同一指令两个作用域，不发明两套语法；开关状态落在文件里，跟着仓库走。 */
+  var MOCK_DIRECTIVE_RE = /^#\s*@(status|delay|disabled)(?:\s+(.*))?$/i;
+
+  var MOCK_STATUS_DEFAULT = 200;
+  var MOCK_DELAY_MAX = 30000;
+
+  /* 请求行里的地址 → 路由路径。
+   * 允许写完整 URL、{{baseUrl}} 前缀、也不许带查询串（/v1/x?a=1 与 a=2 是同一条路由）。 */
+  function mockPathOf(url) {
+    var u = String(url == null ? '' : url).trim();
+    u = u.replace(/^[a-zA-Z][a-zA-Z0-9+.\-]*:\/\/[^\/?#]*/, '');  /* http://host:8080 */
+    u = u.replace(/^\{\{[^}]*\}\}/, '');                          /* {{baseUrl}} */
+    u = u.replace(/[?#][\s\S]*$/, '');
+    if (!u) return '/';
+    if (u.charAt(0) !== '/') u = '/' + u;
+    if (u.length > 1) u = u.replace(/\/+$/, '');
+    return u;
+  }
+
+  /* 冲突键：METHOD + 归一化路径。大小写敏感（/users 与 /Users 是两条）。 */
+  function mockRouteKey(method, path) {
+    return String(method || 'GET').toUpperCase() + ' ' + mockPathOf(path);
+  }
+
+  /* 路径里的 {{id}} / :id 提取成参数名表 */
+  function mockParamsOf(path) {
+    var out = [], re = /\{\{\s*([\w.\-]+)\s*\}\}|:([A-Za-z_][\w]*)/g, m;
+    var p = mockPathOf(path);
+    while ((m = re.exec(p))) {
+      var n = m[1] || m[2];
+      if (n && out.indexOf(n) < 0) out.push(n);
+    }
+    return out;
+  }
+
   /* 解析一个 .http 文件。
    * opts: { fileName, variables }
    * 返回 { fileName, fileId, fileIdLine, variables, requests, warnings }
@@ -251,6 +294,7 @@
    *   interfaceId —— 文件里 # @interface_id 的值，落盘、跨会话稳定，历史按它归档。 */
   function parseHttpFile(text, opts) {
     opts = opts || {};
+    var isMock = String(opts.mode || '').toLowerCase() === 'mock';
     var src = String(text == null ? '' : text).replace(/\r\n?/g, '\n');
     var lines = src.split('\n');
     var variables = Object.assign({}, opts.variables || {});
@@ -263,6 +307,11 @@
     var sawDelimiter = false;
     var pendingInterfaceId = null;
     var pendingInterfaceIdLine = 0;
+    /* mock：段内指令可能写在 ### 之后、请求行之前，所以必须有 pending */
+    var pendingStatus = 0;
+    var pendingDelay = -1;
+    var pendingDisabled = false;
+    var fileDisabled = false;
     pendingPreScript = null;
 
     var cur = null;
@@ -280,7 +329,7 @@
       /* WebSocket：空行之后是「连上就发」的第一条消息；多条消息用 `===` 分隔
        * （IntelliJ 2021.3+ 的写法，`=== 名称` 允许带标题）。
        * body 保留第一条 —— 写回文件、跨请求引用、历史都按它走，不另立真源。 */
-      if (cur.isWs) {
+      if (cur.isWs && !isMock) {
         var chunks = String(cur.body || '').split(/\n[ \t]*={3,}[^\n]*\n?/);
         var msgs = [];
         for (var ci = 0; ci < chunks.length; ci++) {
@@ -307,7 +356,29 @@
       } else {
         cur.nameAuto = false;
       }
-      if (!cur.bodyType) {
+      if (isMock) {
+        /* 响应体是「原样回给调用方」的字节，不参与 multipart/表单识别。
+         * 只按 Content-Type 定个类型，给高亮和「格式化为 JSON」用。 */
+        var mctH = (cur.headers || []).find(function (h) { return /^content-type$/i.test(h.k); });
+        var mctV = mctH ? String(mctH.v || '') : '';
+        cur.bodyType = /json/i.test(mctV) ? 'json' : (cur.body ? 'text' : 'none');
+        cur.status = cur.status || MOCK_STATUS_DEFAULT;
+        if (!(cur.delay >= 0)) cur.delay = 0;
+        if (cur.delay > MOCK_DELAY_MAX) {
+          warnings.push('路由「' + (cur.name || cur.id) + '」的 @delay ' + cur.delay + 'ms 超过上限，已按 ' + MOCK_DELAY_MAX + 'ms 处理');
+          cur.delay = MOCK_DELAY_MAX;
+        }
+        cur.path = mockPathOf(cur.url);
+        cur.params = mockParamsOf(cur.url);
+        cur.routeKey = mockRouteKey(cur.method, cur.url);
+        if (cur.bodyFromFile) {
+          warnings.push('路由「' + (cur.name || cur.id) + '」用了 < 外部文件 作响应体，v1.1.0 先不支持，已忽略');
+          cur.bodyFromFile = null;
+        }
+        if (!/^\//.test(cur.path)) {
+          warnings.push('第 ' + cur.line + ' 行的路径「' + cur.url + '」不是以 / 开头，无法作为路由');
+        }
+      } else if (!cur.bodyType) {
         var ctH = (cur.headers || []).find(function (h) { return /^content-type$/i.test(h.k); });
         var ctV = ctH ? String(ctH.v || '') : '';
         var bnd = (/(?:^|;)\s*boundary\s*=\s*"?([^";]+)"?/i.exec(ctV) || [])[1] || '';
@@ -367,6 +438,17 @@
         sourceFile: sourceFile
       };
       cur.rawLines = [];
+      if (isMock) {
+        cur.status = pendingStatus || 0;
+        cur.delay = pendingDelay;
+        cur.disabled = !!pendingDisabled;
+        cur.path = mockPathOf(cur.url);
+        cur.params = mockParamsOf(cur.url);
+        cur.routeKey = mockRouteKey(cur.method, cur.url);
+        pendingStatus = 0;
+        pendingDelay = -1;
+        pendingDisabled = false;
+      }
       pendingName = null;
       pendingTitle = null;
       pendingInterfaceId = null;
@@ -396,7 +478,7 @@
       }
 
       /* --- 脚本块收集（> {% ... %} / {% ... %}） --- */
-      if (phase === 'preScript' || phase === 'postScript') {
+      if (!isMock && (phase === 'preScript' || phase === 'postScript')) {
         scriptBuf.push(raw);
         if (trimmed.indexOf('%}') >= 0) {
           var joined = scriptBuf.join('\n').trim();
@@ -414,7 +496,7 @@
       }
 
       /* 单行完整脚本 > {% ... %} */
-      if (/^>\s*\{%/.test(trimmed)) {
+      if (!isMock && /^>\s*\{%/.test(trimmed)) {
         if (trimmed.indexOf('%}') >= 0) {
           if (cur) cur.postScript = trimmed;
           else warnings.push('第 ' + lineNo + ' 行的响应脚本在任何请求之外，已忽略');
@@ -424,7 +506,7 @@
         if (cur) cur.rawLines.push(raw);
         continue;
       }
-      if (/^\{%/.test(trimmed) && !cur) {
+      if (!isMock && /^\{%/.test(trimmed) && !cur) {
         if (trimmed.indexOf('%}') >= 0) {
           // 预请求脚本位于第一个请求之前，挂到下一个请求上
           pendingName = pendingName || '';
@@ -471,6 +553,38 @@
         }
         if (cur) cur.rawLines.push(raw);
         continue;
+      }
+
+      /* --- mock 指令 # @status / # @delay / # @disabled ---
+       * 必须在「纯注释」之前判定，否则会被当普通注释吞掉。
+       * @disabled 写第一个 ### 之前 = 关整个 collection；写在段内 = 关这条路由。 */
+      if (isMock) {
+        var mdm = MOCK_DIRECTIVE_RE.exec(trimmed);
+        if (mdm) {
+          var mkind = mdm[1].toLowerCase();
+          var mrest = String(mdm[2] || '').trim().split(/\s+/)[0] || '';
+          if (mkind === 'disabled') {
+            if (cur) cur.disabled = true;
+            else if (!sawDelimiter) fileDisabled = true;
+            else pendingDisabled = true;
+          } else if (mkind === 'status') {
+            var msc = /^\d+$/.test(mrest) ? parseInt(mrest, 10) : NaN;
+            if (!(msc >= 100 && msc <= 599)) {
+              warnings.push('第 ' + lineNo + ' 行的 @status「' + (mrest || '(空)') + '」不合法（需 100–599），已按 200 处理');
+              msc = MOCK_STATUS_DEFAULT;
+            }
+            if (cur) cur.status = msc; else pendingStatus = msc;
+          } else {
+            var mdl = /^\d+$/.test(mrest) ? parseInt(mrest, 10) : NaN;
+            if (!(mdl >= 0)) {
+              warnings.push('第 ' + lineNo + ' 行的 @delay「' + (mrest || '(空)') + '」不合法（需非负整数毫秒），已按 0 处理');
+              mdl = 0;
+            }
+            if (cur) cur.delay = mdl; else pendingDelay = mdl;
+          }
+          if (cur) cur.rawLines.push(raw);
+          continue;
+        }
       }
 
       /* --- 文件级变量 @name = value --- */
@@ -534,7 +648,7 @@
       /* --- 外部文件引用 < ./body.json ---
        * 只有「body 还空着」时才算「整包 body 来自文件」；
        * multipart 分段里的 `< 附件路径` 必须原样留在 body 里，交给 parseMultipart 处理。 */
-      if (/^<\s+/.test(trimmed) && !bodyBuf.length && !cur.bodyFromFile) {
+      if (!isMock && /^<\s+/.test(trimmed) && !bodyBuf.length && !cur.bodyFromFile) {
         var bf = trimmed.replace(/^<\s+/, '').trim();
         if (/^<>/.test(bf)) {
           warnings.push('请求「' + (cur.name || cur.id) + '」使用 multipart(<>)，请改用 < 文件 或直接写 --boundary 形式的 body');
@@ -545,7 +659,7 @@
       }
 
       /* --- 响应另存 > ./out.json（排除脚本） --- */
-      if (/^>{1,2}\s+/.test(trimmed) && !/\{%/.test(trimmed)) {
+      if (!isMock && /^>{1,2}\s+/.test(trimmed) && !/\{%/.test(trimmed)) {
         cur.outputFile = trimmed.replace(/^>{1,2}\s+/, '').trim();
         continue;
       }
@@ -569,14 +683,16 @@
       warnings.push('文件末尾前的预请求脚本未关联到请求，已忽略');
     }
 
-    /* 相对 URL 提示 */
-    requests.forEach(function (r) {
-      if (r.url && !/^[a-zA-Z][a-zA-Z0-9+.\-]*:\/\//.test(r.url) && r.url.indexOf('{{') !== 0) {
-        warnings.push('请求「' + r.name + '」的 URL 为相对地址，需配合 {{baseUrl}} 或完整 URL');
-      }
-    });
+    /* 相对 URL 提示（mock 里路径本来就是相对的，不提示） */
+    if (!isMock) {
+      requests.forEach(function (r) {
+        if (r.url && !/^[a-zA-Z][a-zA-Z0-9+.\-]*:\/\//.test(r.url) && r.url.indexOf('{{') !== 0) {
+          warnings.push('请求「' + r.name + '」的 URL 为相对地址，需配合 {{baseUrl}} 或完整 URL');
+        }
+      });
+    }
 
-    return {
+    var result = {
       fileName: sourceFile,
       fileId: fileId,
       fileIdLine: fileIdLine,
@@ -585,6 +701,15 @@
       requests: requests,
       warnings: warnings
     };
+    if (isMock) {
+      /* routes 与 requests 指向同一个数组：不造第二份真源，免得两边漂移。
+       * 每个元素已带 path / params / routeKey / status / delay / disabled。 */
+      result.mode = 'mock';
+      result.disabled = fileDisabled;
+      result.routes = requests;
+      if (!requests.length) warnings.push('这个 .http.mock 里还没有任何路由：写一段「### 名称 / METHOD /路径 / 空行 / 响应体」');
+    }
+    return result;
   }
 
   /* 简易 JSONPath：仅 $.a.b[0].c / a.b 形式，够用于 IDEA 的 response.body.$.token */
@@ -772,7 +897,11 @@
     toTab: toTab,
     mergeEnvFiles: mergeEnvFiles,
     jsonPath: jsonPath,
-    safeName: safeName
+    safeName: safeName,
+    mockPathOf: mockPathOf,
+    mockRouteKey: mockRouteKey,
+    mockParamsOf: mockParamsOf,
+    MOCK_DELAY_MAX: MOCK_DELAY_MAX
   };
   root.POLARIS_HTTP = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

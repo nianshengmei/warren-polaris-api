@@ -57,7 +57,9 @@
   }
 
   function stripExt(name) {
-    return String(name || '').replace(/\.(http|rest)$/i, '');
+    /* .http.mock 一起去，显示成「user」比「user.http」干净：
+     * 侧栏里 MOCK 徽标已经说明它是什么了。 */
+    return String(name || '').replace(/\.(http|rest)(\.mock)?$/i, '');
   }
 
   /* 按文件自身的换行风格切行；返回 { eol, lines } */
@@ -285,16 +287,19 @@
       },
 
       /* 只读一个文件，返回与 list() 元素同构的 item。
-       * 侧栏用它：映射登记了什么就读什么，**一个目录都不扫**。 */
+       * 侧栏用它：映射登记了什么就读什么，**一个目录都不扫**。
+       * .http.mock 按 mock 模式解析：body 是响应体，requests 就是 routes。 */
       readOne: async function (path) {
         var H = requireFile();
         var rd = await host.read(path);
         var st = await host.stat(path);
         var text = String(rd.content == null ? '' : rd.content);
         var fileName = baseName(path);
+        var isMock = /\.(http|rest)\.mock$/i.test(fileName || path);
         var item = {
           name: stripExt(fileName),
           fileName: fileName,
+          kind: isMock ? 'mock' : 'http',
           path: path,
           mtime: Math.round((st && st.modified) || 0),
           size: text.length,
@@ -303,11 +308,18 @@
           error: null
         };
         try {
-          var parsed = H.parseHttpFile(text, { fileName: fileName });
+          var parsed = H.parseHttpFile(text, {
+            fileName: fileName,
+            mode: isMock ? 'mock' : undefined
+          });
           item.requests = parsed.requests;
           item.warnings = parsed.warnings;
           item.fileId = parsed.fileId;
           item.fileVars = parsed.fileVars;
+          if (isMock) {
+            item.routes = parsed.routes;
+            item.disabled = parsed.disabled;
+          }
         } catch (e) {
           item.error = String((e && e.message) || e);
         }
@@ -617,6 +629,8 @@
         id: c.path,
         name: c.name,
         path: c.path,
+        kind: c.kind || 'http',   /* http | mock：侧栏与工具栏据此分流 */
+        disabled: !!c.disabled,      /* mock collection 级 @disabled */
         fileId: c.fileId || null,
         fileVars: c.fileVars || {},
         mtime: c.mtime || 0,
@@ -658,6 +672,11 @@
             headers: (r.headers || []).map(function (h) { return { id: rowId(), on: true, k: h.k, v: h.v }; }).concat([blankRow()]),
             bodyType: bodyTypeMap[r.bodyType] || 'text',
             body: r.body || '',
+            /* mock 路由专有：状态码 / 延迟 / 关闭 / 归一化路径（sidecar 下发时要） */
+            status: r.status,
+            delay: r.delay,
+            disabled: !!r.disabled,
+            routePath: r.path,
             formBody: formBody,
             mpParts: mpParts,
             mpBoundary: mpBoundary,

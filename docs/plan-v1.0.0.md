@@ -426,6 +426,38 @@ node dev/dev-server.mjs        # 打开 http://127.0.0.1:8899/ ；换端口用 P
 
 ---
 
+## 10. 1.1.0 · mock 服务（`.http.mock`）✅ 2026-11-30
+
+设计与取舍见 [design-mock.md](design-mock.md)。这里只记落地结果与验收。
+
+| 块 | 状态 | 落在哪 |
+|---|---|---|
+| 解析：`parseHttpFile(text,{mode:'mock'})` | ✅ | `ui/http-file.js`（复用同一套状态机，5 处脚本/外部文件分支加 `!isMock` 旁路） |
+| 指令 `# @status` / `# @delay` / `# @disabled`（两个作用域） | ✅ | 同上；`###` 之后、请求行之前也能写（pending 机制） |
+| 路由汇总 + 冲突判定 | ✅ | `ui/mock-routes.js`（冲突两边都不下发） |
+| sidecar 服务 | ✅ | `backend/src/mock.rs`（`std::net` 手写，**零新依赖**，非阻塞 accept 轮询） |
+| dev 桩 | ✅ | `dev/mock-svc.mjs`（与 Rust 同语义，供 `file://` 调试与 e2e） |
+| 浮层 mock 模式 | ✅ | `ui/http-editor.js`（同一容器切类，行号槽 ●/○，工具栏换组） |
+| 管理页 | ✅ | `ui/mock-panel.js`（状态 / 冲突 / collection / 路由 / 日志） |
+| 教程 + 一键插入 | ✅ | `ui/mock-tutorial.js`（纯数据，示例必须能被解析器解析） |
+| 生成 `.http` | ✅ | `http-editor.js` 的 `generateHttpFile`（追加、按方法+URL 去重） |
+
+**验收**：`tools/mock-parse.test.mjs` 26 项、`tools/mock-routes.test.mjs` 14 项、
+`tools/mock-tutorial.test.mjs` 10 项、`verify-ui/check-mock.mjs` **47 项**（真浏览器 + 真 HTTP 请求）、
+`tools/verify.mjs` 68 → **75** 项（新增 7 条 mock 静态契约）。
+
+**关键取舍（别再改）**：
+1. **零新依赖**。CI 是 `cargo build --locked`，加 `tiny_http` 就要动 `Cargo.lock`，而本地没 cargo 验证，五平台会一起红。所以用 `std::net::TcpListener` 手写，每连接 `Connection: close`。
+2. **解析只在 UI**。Rust 侧一行 `.http` 语法都不认，只查表回包——两套解析器必然漂移。
+3. **开关写在文件里**（`# @disabled`），不是 storage。同事拉下来是同一个状态。
+4. **总开关 = 停监听**，不是「继续监听但全 404」——后者会让前端以为路径写错。
+5. **冲突两边都不挂**，管理页列出来让人选；不做静默覆盖。
+
+**未做（留给 1.1.1 或之后）**：局域网 IP 列表的实际枚举（现在只提示「发给 http://<你的IP>:port」）、
+按 collection 批量导入导出、mock 响应体走 `< ./file.json` 外链。
+
+---
+
 ## 8. 风险排序（按"会伤到用户"）
 
 | 风险 | 步骤 | 兜底 |

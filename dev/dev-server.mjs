@@ -16,6 +16,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import * as MockSvc from './mock-svc.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
@@ -209,6 +210,11 @@ const handlers = {
   /* 原生文件对话框：浏览器里没有，明确告知走输入框降级 */
   'http/pickFile': async () => ({ cancelled: true, unavailable: true, error: '浏览器调试模式没有系统文件对话框，请用输入框直接填路径' }),
   'http/revealDir': async (p) => ({ path: resolveDir(p.dir), revealed: false }),
+  'mock/start': async (p) => MockSvc.start(p.host, p.port, p.routes),
+  'mock/stop': async () => MockSvc.stop(),
+  'mock/reload': async (p) => MockSvc.reload(p.routes),
+  'mock/status': async (p) => MockSvc.status(p.since),
+  'mock/clearLog': async () => MockSvc.clearLog(),
 
   'http/request': async (p) => doRequest(p),
 

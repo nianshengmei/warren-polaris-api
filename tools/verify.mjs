@@ -987,4 +987,91 @@ ok('S8.1 multipart 用表单编辑：字段可选文本/文件，文件只露 ba
   assert(/buildMultipart:\s*buildMultipart/.test(ed), 'buildMultipart 要导出给表单用');
 });
 
+/* ===================== mock（1.1.0）=====================
+ * 这几处最容易在后续改动里被无意破坏，逐一钉住。
+ */
+ok('mock：脚本按依赖顺序引入，且新增文件都在', () => {
+  const html = read('ui/index.html');
+  const order = [
+    './workspace-map.js', './mock-routes.js', './mock-tutorial.js',
+    './http-editor.js', './mock-panel.js'
+  ];
+  let last = -1;
+  order.forEach((s) => {
+    const i = html.indexOf('"' + s + '"');
+    assert(i > last, s + ' 没引入或顺序不对');
+    last = i;
+  });
+  ['ui/mock-routes.js', 'ui/mock-tutorial.js', 'ui/mock-panel.js',
+    'dev/mock-svc.mjs', 'tools/mock-parse.test.mjs', 'tools/mock-routes.test.mjs'].forEach((f) => {
+    assert(fs.existsSync(path.join(root, f)), '缺文件：' + f);
+  });
+});
+
+ok('mock：sidecar 命令表与 UI 调用对齐', () => {
+  const rs = read('backend/src/main.rs');
+  ['mock/start', 'mock/stop', 'mock/reload', 'mock/status', 'mock/clearLog'].forEach((m) => {
+    assert(rs.includes('"' + m + '"'), 'sidecar 缺命令 ' + m);
+  });
+  assert(/^mod mock;$/m.test(rs), 'main.rs 要声明 mod mock');
+  const mrs = read('backend/src/mock.rs');
+  ['pub fn start', 'pub fn stop', 'pub fn reload', 'pub fn status', 'pub fn clear_log'].forEach((f) => {
+    assert(mrs.includes(f), 'mock.rs 缺 ' + f);
+  });
+  const ui = read('ui/mock-panel.js');
+  ['mock/start', 'mock/stop', 'mock/reload', 'mock/status', 'mock/clearLog'].forEach((m) => {
+    assert(ui.includes("'" + m + "'"), 'UI 没调 ' + m);
+  });
+});
+
+ok('mock：零新依赖（CI 是 --locked，加依赖会让五平台全红）', () => {
+  const cargo = read('backend/Cargo.toml');
+  /* 只看真正的依赖行：注释里提到 tokio 是在解释「为什么不用它」 */
+  const depLines = cargo.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+  assert(!/^(tiny_http|axum|hyper|tokio)\s*=/m.test(depLines), 'Cargo.toml 不能引入 HTTP 框架/tokio');
+  const lock = read('backend/Cargo.lock');
+  assert(!/name = "tiny_http"/.test(lock), 'Cargo.lock 不能出现 tiny_http');
+  const mrs = read('backend/src/mock.rs');
+  assert(/std::net::TcpListener/.test(mrs), 'mock 服务要用 std::net 手写');
+  assert(/set_nonblocking\(true\)/.test(mrs), 'accept 要非阻塞轮询，否则停监听关不掉');
+  assert(/Connection: close/.test(mrs), '不实现 keep-alive，统一 close');
+});
+
+ok('mock：CORS 四条必须在（少一条前端就调不通）', () => {
+  const mrs = read('backend/src/mock.rs');
+  ['Access-Control-Allow-Origin', 'Access-Control-Allow-Methods',
+    'Access-Control-Allow-Headers', 'Access-Control-Expose-Headers',
+    'Access-Control-Allow-Private-Network'].forEach((h) => {
+    assert(mrs.includes(h), 'mock.rs 缺 CORS 头 ' + h);
+  });
+  const dev = read('dev/mock-svc.mjs');
+  assert(dev.includes('Access-Control-Allow-Private-Network'), 'dev 桩要和真实现对齐');
+});
+
+ok('mock：解析走同一套状态机，不另写解析器', () => {
+  const f = read('ui/http-file.js');
+  assert(/opts\.mode/.test(f) && /=== 'mock'/.test(f), 'parseHttpFile 要支持 mode:"mock"');
+  assert(/MOCK_DIRECTIVE_RE/.test(f), '要有 @status/@delay/@disabled 指令识别');
+  assert(/function mockPathOf/.test(f), '要有路径归一化');
+  /* mock 模式下不能被当成脚本/外部文件：这 5 处旁路缺任何一个都会把响应体吃掉 */
+  const guards = f.match(/!isMock && \(?\/\^/g) || [];
+  assert(guards.length >= 4, '脚本/外部文件分支要有 !isMock 旁路，实际 ' + guards.length);
+});
+
+ok('mock：路由只从映射来，不扫目录', () => {
+  const mp = read('ui/mock-panel.js');
+  assert(/deps\.files\(\)/.test(mp), 'mock 面板要从 DOCS.files 取文件');
+  assert(!/http\/listFiles/.test(mp), 'mock 面板不能扫目录');
+  const routes = read('ui/mock-routes.js');
+  assert(/conflicts/.test(routes) && /conflicting/.test(routes), '冲突要显式标出');
+  /* 冲突两边都不下发：这条是「不隐式覆盖」的落地 */
+  assert(/if \(all\[i\]\.conflicting\) continue;/.test(routes), '冲突的路由不能下发给 sidecar');
+});
+
+ok('mock：教程示例可解析（教错了比没教程更糟）', () => {
+  const tut = read('ui/mock-tutorial.js');
+  assert(/allCode/.test(tut), '教程要导出 allCode 供测试遍历');
+  assert(/insert: false/.test(tut), '示意性示例要标 insert:false');
+});
+
 console.log('\n' + pass + ' checks passed');

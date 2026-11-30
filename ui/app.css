@@ -157,6 +157,11 @@
 .pa-root .folder-body{margin-left:13px;padding-left:4px;border-left:1px solid var(--line)}
 /* 外部文件：目录之外、只记绝对路径的那种 */
 .pa-root .outside-tag{flex:none;font-size:9px;color:var(--dimmer);border:1px solid var(--line);border-radius:3px;padding:0 4px}
+/* mock 文件：与 .http 同一处挂载，靠这个徽标和左边条区分 */
+.pa-root .mock-tag{flex:none;font-size:8.5px;font-weight:700;letter-spacing:.4px;color:var(--mock,#a371f7);background:rgba(163,113,247,.14);border-radius:3px;padding:0 4px;margin-right:2px}
+.pa-root .group.mock-group>.group-head{border-left:2px solid var(--mock,#a371f7);padding-left:6px}
+.pa-root .group.mock-group .req-item .mb{color:var(--mock,#a371f7)}
+.pa-root .group.mock-group .req-item .rn{font-family:var(--mono,Consolas,monospace);font-size:11.5px}
 /* 登记了但文件找不到：灰色占位，可重新定位 / 移除登记 */
 .pa-root .miss-item{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:var(--r-sm);color:var(--dimmer);cursor:default}
 .pa-root .miss-item:hover{background:var(--surface)}

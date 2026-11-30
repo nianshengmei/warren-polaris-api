@@ -73,6 +73,10 @@
     rev: 0,
     envs: {},
     activeEnv: '',
+    /* http | mock。同一个浮层容器换模式，**不是两套编辑器** —
+     * 行号对齐、折叠、自动保存、冲突提示、字号缩放这些磨了很久的东西不能维护两遍。 */
+    mode: 'http',
+    mockState: null,   /* { running, host, port } 由管理页写回，浮层底部显示用 */
     parsed: { requests: [], warnings: [], variables: {} },
     responses: {},     /* 请求名 -> 最近响应，供 {{name.response.body.$.x}} 跨请求引用 */
     lastRun: {},       /* 请求行号 -> ''|busy|ok|warn|err */
@@ -444,7 +448,44 @@
       '.pa-fe-run.ok{color:var(--ok,#3fb950)}',
       '.pa-fe-run.warn{color:var(--warn,#d29922)}',
       '.pa-fe-run.err{color:var(--err,#f85149)}',
+      /* ---- mock 模式 ---- */
+      '.mock-only{display:none!important}',
+      '.pa-fe.mock-mode .mock-only{display:inline-block!important}',
+      '.pa-fe.mock-mode .http-only{display:none!important}',
+      /* 浮层顶部一条紫边：一眼看出「这是 mock 文件，不是要发请求的 .http」 */
+      '.pa-fe.mock-mode .pa-fe-bar{box-shadow:inset 0 2px 0 var(--mock,#a371f7)}',
+      '.pa-fe.mock-mode .pa-fe-dot{background:var(--mock,#a371f7);box-shadow:0 0 6px var(--mock,#a371f7)}',
+      '.pa-fe-mockdot{position:absolute;left:20px;width:16px;height:var(--pa-lh);line-height:calc(var(--pa-lh) - 1px);text-align:center;font-size:10px;color:var(--mock,#a371f7);cursor:pointer;pointer-events:auto;border-radius:3px;user-select:none;transition:.12s}',
+      '.pa-fe-mockdot.off{color:var(--dimmer,#6e7282)}',
+      '.pa-fe-mockdot:hover{background:var(--mock,#a371f7);color:#0d0716;transform:scale(1.12)}',
+      '.pa-fe-btn.off{color:var(--dimmer,#6e7282);border-color:var(--line,rgba(255,255,255,.1))}',
+      '.pa-fe-help{width:22px;padding:0;font-weight:700;border-radius:50%}',
       '@keyframes paFePulse{0%,100%{opacity:.3}50%{opacity:1}}',
+      /* ---- 教程弹层（? 按钮）---- */
+      '.pmh{position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;font-size:13px}',
+      '.pmh-mask{position:absolute;inset:0;background:rgba(0,0,0,.5)}',
+      '.pmh-box{position:relative;width:min(560px,92vw);height:min(70vh,520px);display:flex;flex-direction:column;background:var(--bg-2,#1a1c24);border:1px solid var(--line,rgba(127,127,127,.28));border-radius:10px;box-shadow:0 18px 60px rgba(0,0,0,.5);overflow:hidden;color:var(--ink,#d8dae2)}',
+      '.pmh-head{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--line,rgba(127,127,127,.28));background:var(--surface,#161820)}',
+      '.pmh-t{font-weight:600;font-size:13.5px}',
+      '.pmh-x{margin-left:auto;width:24px;height:24px;border:0;border-radius:6px;background:none;color:var(--dim,#a8acba);cursor:pointer;font-size:13px}',
+      '.pmh-x:hover{background:rgba(127,127,127,.18);color:var(--ink,#d8dae2)}',
+      '.pmh-body{flex:1;display:flex;min-height:0}',
+      '.pmh-nav{width:158px;flex:0 0 158px;border-right:1px solid var(--line,rgba(127,127,127,.28));padding:8px 6px;overflow:auto}',
+      '.pmh-tab{display:block;width:100%;text-align:left;padding:7px 8px;border-radius:6px;font-size:12px;line-height:1.45;color:var(--dim,#a8acba);background:none;border:0;cursor:pointer}',
+      '.pmh-tab:hover{background:rgba(127,127,127,.14)}',
+      '.pmh-tab.on{background:rgba(163,113,247,.16);color:var(--mock,#a371f7);font-weight:600}',
+      '.pmh-main{flex:1;overflow:auto;padding:12px 14px}',
+      '.pmh-main h4{margin:0 0 8px;font-size:14px}',
+      '.pmh-text p{margin:0 0 8px;line-height:1.65}',
+      '.pmh-text ul{margin:0 0 8px;padding-left:18px;line-height:1.75}',
+      '.pmh-text code{font-family:var(--mono,Consolas,monospace);background:rgba(127,127,127,.18);padding:1px 5px;border-radius:4px;font-size:12px}',
+      '.pmh-code{margin-top:10px;border:1px solid var(--line,rgba(127,127,127,.28));border-radius:8px;overflow:hidden}',
+      '.pmh-code pre{margin:0;padding:10px 12px;background:rgba(0,0,0,.22);font-family:var(--mono,Consolas,monospace);font-size:12px;line-height:1.6;overflow:auto;max-height:220px;white-space:pre}',
+      '.pmh-acts{display:flex;gap:8px;justify-content:flex-end;padding:6px 8px;border-top:1px solid var(--line,rgba(127,127,127,.28))}',
+      '.pmh-btn{height:26px;padding:0 12px;border-radius:6px;border:1px solid var(--line,rgba(127,127,127,.28));background:transparent;color:var(--ink,#d8dae2);font-size:12px;cursor:pointer}',
+      '.pmh-btn:hover{background:rgba(127,127,127,.14)}',
+      '.pmh-btn.primary{background:var(--mock,#a371f7);color:#0d0716;border-color:transparent;font-weight:600}',
+      '.pmh-btn.primary:hover{filter:brightness(1.08)}',
       /* 代码层：高亮绘制在 textarea 背后（textarea 文字透明，只留光标/选区/滚动条） */
       '.pa-fe-code{position:absolute;inset:0;overflow:hidden;z-index:0}',
       '.pa-fe-hl{position:absolute;left:0;top:0;min-width:100%;margin:0;padding:var(--pa-pad-top) 14px var(--pa-pad-top) 82px;font-family:var(--mono,Consolas,monospace);font-size:var(--pa-fs);line-height:var(--pa-lh);white-space:pre;tab-size:2;letter-spacing:normal;font-variant-ligatures:none;pointer-events:none;user-select:none;color:var(--ink,#d8dae2);will-change:transform}',
@@ -495,9 +536,13 @@
       '  <select class="pa-fe-env" id="paFeEnv" title="http-client.env.json 环境"></select>',
       '  <span class="pa-fe-save" id="paFeSaveState">—</span>',
       '  <button class="pa-fe-btn" id="paFeSave" title="立即写入磁盘（Ctrl+S）；可反复点击，每次都真正落盘">保存</button>',
-      '  <button class="pa-fe-btn" id="paFeSaveAs" title="另存为新的 .http 文件（系统保存对话框）">另存为</button>',
-      '  <button class="pa-fe-btn" id="paFeRunAll" title="按顺序运行本文件全部请求">▶▶ 全部运行</button>',
+      '  <button class="pa-fe-btn http-only" id="paFeSaveAs" title="另存为新的 .http 文件（系统保存对话框）">另存为</button>',
+      '  <button class="pa-fe-btn http-only" id="paFeRunAll" title="按顺序运行本文件全部请求">▶▶ 全部运行</button>',
       '  <button class="pa-fe-btn on" id="paFeAuto" title="切换自动保存">自动保存：开</button>',
+      '  <button class="pa-fe-btn mock-only" id="paFeMockToggle" title="开启 / 关闭本 collection（写回文件头的 # @disabled）">⏻ 已启用</button>',
+      '  <button class="pa-fe-btn mock-only" id="paFeMockGen" title="按这些路由生成同名 .http；已存在就追加，绝不覆盖">→ 生成 .http</button>',
+      '  <button class="pa-fe-btn mock-only" id="paFeMockReload" title="重新解析并下发给 mock 服务（保存时会自动做）">⟳ 重载</button>',
+      '  <button class="pa-fe-btn ghost mock-only" id="paFeHelp" title="怎么用？点开看教程">?</button>',
       '  <button class="pa-fe-btn ghost" id="paFeClose" title="向右收起成右缘悬浮箭头（点箭头原样回来；右键箭头可彻底关闭）">⇥ 收起</button>',
       '</div>',
       '<div class="pa-fe-main">',
@@ -508,7 +553,7 @@
       '    <div class="pa-fe-idle" id="paFeIdle"><div style="font-size:13px;font-weight:600;color:var(--dim,#a8acba)">打开本地 .http 文件</div><div>点上方 <b>📂 打开</b>（或顶栏「▤ 打开 .http」）弹出系统文件对话框选择文件；<br>也可以直接把文件<b>从资源管理器拖进来</b>。</div><div style="font-size:11.5px">打开后可直接编辑，<b>自动保存</b>写回原文件、「保存」可反复点；每个请求左侧 ▶ 一点即发，结果显示在下方响应框。</div></div>',
       '  </div>',
       '</div>',
-      '<div class="pa-fe-foot"><span id="paFeFoot">—</span><span class="pa-fe-cf" id="paFeConflict" hidden></span><span class="sp"></span><span>▶ 运行该请求 · Ctrl+S 保存 · Tab 缩进</span></div>',
+      '<div class="pa-fe-foot"><span id="paFeFoot">—</span><span class="pa-fe-cf" id="paFeConflict" hidden></span><span class="sp"></span><span id="paFeFootHint">▶ 运行该请求 · Ctrl+S 保存 · Tab 缩进</span></div>',
       '<div class="pa-fe-grip" id="paFeGrip" title="按住往下拖，浮层就变大 · 双击复位"><i></i></div>'
     ].join('\n');
     host.appendChild(d);
@@ -1067,11 +1112,20 @@
       }
       var ri = byLine[ln];
       if (ri !== undefined) {
-        var st = S.lastRun[ln] || '';
-        out.push('<div class="pa-fe-form" style="top:' + top + 'px" data-ri="' + ri + '" title="在表单里打开：' +
-          esc(reqName(reqs[ri])) + '">▤</div>');
-        out.push('<div class="pa-fe-run ' + st + '" style="top:' + top + 'px" data-ri="' + ri + '" title="运行：' +
-          esc(reqName(reqs[ri])) + '">▶</div>');
+        if (S.mode === 'mock') {
+          /* mock 模式：● 启用 / ○ 关闭，点一下写回段内 # @disabled。
+           * 不放 ▤（转表单）：mock 段没有「请求」可转。 */
+          var moff = !!reqs[ri].disabled;
+          out.push('<div class="pa-fe-mockdot' + (moff ? ' off' : '') + '" style="top:' + top + 'px" data-ri="' +
+            ri + '" title="' + (moff ? '已关闭，点一下启用：' : '已启用，点一下关闭：') +
+            esc(reqName(reqs[ri])) + '">' + (moff ? '○' : '●') + '</div>');
+        } else {
+          var st = S.lastRun[ln] || '';
+          out.push('<div class="pa-fe-form" style="top:' + top + 'px" data-ri="' + ri + '" title="在表单里打开：' +
+            esc(reqName(reqs[ri])) + '">▤</div>');
+          out.push('<div class="pa-fe-run ' + st + '" style="top:' + top + 'px" data-ri="' + ri + '" title="运行：' +
+            esc(reqName(reqs[ri])) + '">▶</div>');
+        }
       }
       if (showNo) {
         var isId = S.hl.ids && S.hl.ids[fi];
@@ -1498,7 +1552,12 @@
     buildView();
     var parsed;
     try {
-      parsed = H.parseHttpFile(docText(), { fileName: S.name || S.path || '' });
+      parsed = H.parseHttpFile(docText(), {
+        fileName: S.name || S.path || '',
+        /* mock 文件用 mock 模式：空行之后是响应体，body 里有 {% 也不能当脚本。
+         * 两个模式共用同一套状态机，差别只在「怎么解释那几行」。 */
+        mode: S.mode === 'mock' ? 'mock' : undefined
+      });
     } catch (e) {
       parsed = { requests: [], warnings: ['解析失败：' + (e.message || e)], variables: {} };
     }
@@ -1510,15 +1569,342 @@
       S.gutterSig = '';
     }
     S.parsed = parsed;
+    applyMode();
     renderGutter();
     updateFoot();
     return parsed;
   }
 
+  function isMockPath(p) { return /\.(http|rest)\.mock$/i.test(String(p || '')); }
+
+  /* 切换 http / mock 的外观与按钮可见性。只改 DOM 类，不动文本 ——
+   * 两种模式共用同一个 textarea、同一套高亮与折叠，这样对齐逻辑只有一份。 */
+  function applyMode() {
+    var pane = byId('fileEditorPane') || document.getElementById('fileEditorPane');
+    if (!pane) return;
+    var mock = S.mode === 'mock';
+    pane.classList.toggle('mock-mode', mock);
+    var tg = document.getElementById('paFeMockToggle');
+    if (tg && mock) {
+      var off = !!(S.parsed && S.parsed.disabled);
+      tg.textContent = off ? '⏻ 已关闭' : '⏻ 已启用';
+      tg.classList.toggle('off', off);
+      tg.title = off
+        ? '整个 collection 已关闭（文件头有 # @disabled）。点这里启用'
+        : '点这里关闭整个 collection：写回文件头的 # @disabled，同事拉下来是同一个状态';
+    }
+    var idleTip = document.getElementById('paFeIdle');
+    if (idleTip && mock) {
+      idleTip.innerHTML = '<div style="font-size:13px;font-weight:600;color:var(--dim,#a8acba)">mock 文件</div>' +
+        '<div>空行之后写的是<b>返回什么</b>（响应体），不是请求体。<br>行号左侧 ● 点一下可关闭这条路由。</div>' +
+        '<div style="font-size:11.5px">右上角 <b>?</b> 有教程，带「一键插入示例」。</div>';
+    }
+  }
+
+  /* ===================== mock 模式：开关 / 教程 / 生成 ===================== */
+
+  /* 某一行所在的段范围（0 基）。段首 = 向上的第一个 ###；没有 ### 就是文件开头。 */
+  function mockSegRange(line1) {
+    var lines = S.text.split('\n');
+    var reqIdx = Math.max(0, Number(line1) - 1);
+    var start = reqIdx;
+    while (start > 0 && !/^#{3,}/.test(lines[start].trim())) start--;
+    if (!/^#{3,}/.test(lines[start].trim())) start = 0;
+    var end = lines.length;
+    for (var i = reqIdx + 1; i < lines.length; i++) {
+      if (/^#{3,}/.test(lines[i].trim())) { end = i; break; }
+    }
+    return { lines: lines, start: start, end: end };
+  }
+
+  /* 点行号槽的 ●/○：在段内加一行或删一行 # @disabled，然后落盘。
+   * 开关写在文件里而不是 storage —— 同事拉下来看到同一个状态，这是「文件即真源」。 */
+  function toggleRouteDisabled(ri) {
+    var r = (S.parsed.requests || [])[ri];
+    if (!r) return;
+    var seg = mockSegRange(r.line);
+    var lines = seg.lines;
+    var at = -1;
+    for (var j = seg.start; j < seg.end; j++) {
+      if (/^#\s*@disabled\s*$/i.test(lines[j].trim())) { at = j; break; }
+    }
+    if (at >= 0) lines.splice(at, 1);
+    else lines.splice(seg.start + 1, 0, '# @disabled');
+    setDoc(lines.join('\n'));
+    S.dirty = true;
+    reparse();
+    doSave(false);
+    renderGutter();
+  }
+
+  /* 文件头（第一个 ### 之前）是否有 collection 级 # @disabled */
+  function toggleCollectionDisabled() {
+    var lines = S.text.split('\n');
+    var firstSeg = lines.length;
+    for (var i = 0; i < lines.length; i++) {
+      if (/^#{3,}/.test(lines[i].trim())) { firstSeg = i; break; }
+    }
+    var at = -1;
+    for (var j = 0; j < firstSeg; j++) {
+      if (/^#\s*@disabled\s*$/i.test(lines[j].trim())) { at = j; break; }
+    }
+    if (at >= 0) lines.splice(at, 1);
+    else lines.splice(firstSeg, 0, '# @disabled');
+    setDoc(lines.join('\n'));
+    S.dirty = true;
+    reparse();
+    doSave(false);
+  }
+
+  /* 插入教程示例：换掉示例里的身份，避免和现有段落撞 id；
+   * 文件已有 @file_id 时把示例里的那条删掉（一个文件只能有一个身份）。 */
+  function prepareInsert(code) {
+    var out = String(code || '');
+    if (S.parsed.fileId) out = out.replace(/^#\s*@file_id\s+\S+[^\n]*\n?/gim, '');
+    var seq = 0;
+    out = out.replace(/(#\s*@(?:interface|file)[_-]id\s+)([A-Za-z0-9_-]{4,32})/gi, function (m, p) {
+      seq += 1;
+      return p + 'mk' + Date.now().toString(36) + seq;
+    });
+    return out;
+  }
+
+  function insertFromTutorial(code) {
+    var add = prepareInsert(code);
+    if (!add.trim()) return;
+    var text = S.text;
+    if (text && !/\n$/.test(text)) text += '\n';
+    if (text.trim()) text += '\n';
+    text += add;
+    if (!/\n$/.test(text)) text += '\n';
+    setDoc(text);
+    S.dirty = true;
+    var p = reparse();
+    doSave(false);
+    var rs = (p && p.requests) || [];
+    if (rs.length) gotoLine(rs[rs.length - 1].line, rs.length - 1);
+    closeHelp();
+    toast('已插入一段示例，改改数据就能用');
+  }
+
+  /* ---- 教程弹层 ---- */
+  function closeHelp() {
+    var n = document.getElementById('paMockHelp');
+    if (n) n.remove();
+  }
+
+  function openMockHelp(forceStep, forceMode) {
+    var T = window.POLARIS_MOCK_TUTORIAL;
+    if (!T) return;
+    var existing = document.getElementById('paMockHelp');
+    if (existing) existing.remove();
+    if (existing && forceStep == null) return;   /* 再点一次 = 关掉 */
+
+    var isMock = (forceMode || S.mode) === 'mock';
+    var steps = T.forMode(isMock ? 'mock' : 'panel');
+    var cur = Math.max(0, Math.min(steps.length - 1, forceStep || 0));
+
+    var wrap = document.createElement('div');
+    wrap.id = 'paMockHelp';
+    wrap.className = 'pmh';
+    wrap.innerHTML =
+      '<div class="pmh-mask"></div>' +
+      '<div class="pmh-box" role="dialog" aria-label="mock 教程">' +
+      '  <div class="pmh-head"><span class="pmh-t">' + (isMock ? '怎么写出第一条 mock' : '怎么让别人连上') + '</span>' +
+      '    <button class="pmh-x" title="关闭（Esc）">✕</button></div>' +
+      '  <div class="pmh-body">' +
+      '    <div class="pmh-nav"></div>' +
+      '    <div class="pmh-main"></div>' +
+      '  </div>' +
+      '</div>';
+    document.body.appendChild(wrap);
+
+    var nav = wrap.querySelector('.pmh-nav');
+    var main = wrap.querySelector('.pmh-main');
+
+    function paint(idx) {
+      cur = idx;
+      nav.innerHTML = '';
+      steps.forEach(function (s, i) {
+        var b = document.createElement('button');
+        b.className = 'pmh-tab' + (i === idx ? ' on' : '');
+        b.textContent = (i + 1) + '. ' + s.title;
+        b.onclick = function () { paint(i); };
+        nav.appendChild(b);
+      });
+      var s = steps[idx];
+      var canInsert = !!s.code && s.insert !== false;
+      main.innerHTML =
+        '<h4>' + esc(s.title) + '</h4>' +
+        '<div class="pmh-text">' + s.html + '</div>' +
+        (s.code
+          ? '<div class="pmh-code"><pre>' + esc(s.code) + '</pre>' +
+            '<div class="pmh-acts">' +
+            '<button class="pmh-btn" data-act="copy">复制</button>' +
+            (canInsert ? '<button class="pmh-btn primary" data-act="insert">插入到文件末尾</button>' : '') +
+            '</div></div>'
+          : '');
+      main.scrollTop = 0;
+
+      var copyBtn = main.querySelector('[data-act="copy"]');
+      if (copyBtn) {
+        copyBtn.onclick = function () {
+          try {
+            if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(s.code);
+            else {
+              var t = document.createElement('textarea');
+              t.value = s.code; document.body.appendChild(t); t.select();
+              document.execCommand('copy'); t.remove();
+            }
+            copyBtn.textContent = '已复制';
+            setTimeout(function () { copyBtn.textContent = '复制'; }, 1200);
+          } catch (e) { toast('复制失败，请手动选择'); }
+        };
+      }
+      var insBtn = main.querySelector('[data-act="insert"]');
+      if (insBtn) insBtn.onclick = function () { insertFromTutorial(s.code); };
+    }
+
+    paint(cur);
+    wrap.querySelector('.pmh-x').onclick = closeHelp;
+    wrap.querySelector('.pmh-mask').onclick = closeHelp;
+    function escClose(e) {
+      if (e.key === 'Escape' && document.getElementById('paMockHelp')) {
+        e.preventDefault();
+        e.stopPropagation();
+        document.removeEventListener('keydown', escClose, true);
+        closeHelp();
+      }
+    }
+    document.addEventListener('keydown', escClose, true);
+  }
+
+  /* 首次进 mock 浮层自动弹一次教程；之后靠 ? 手动开。
+   * 不自动弹的话，没人会主动去点那个问号。 */
+  function maybeShowHelpOnce() {
+    if (S.mode !== 'mock') return;
+    try {
+      if (localStorage.getItem('warren-polaris-api.mock.tutorial') === '1') return;
+      localStorage.setItem('warren-polaris-api.mock.tutorial', '1');
+    } catch (e) { return; }
+    setTimeout(function () {
+      if (S.mode === 'mock' && S.open && !S.collapsed) openMockHelp(0);
+    }, 420);
+  }
+
+  /* ---- 一键生成 .http ----
+   * 三条规则：
+   *   · 目标已存在 → 追加，绝不覆盖（覆盖会毁掉用户真实写过的请求）
+   *   · 已经生成过的段落跳过（按 方法+URL 比对），所以重复点不会堆一堆一样的
+   *   · 不把 mock 的响应体写成请求体 —— 那是返回什么，不是发什么 */
+  function mockGenId() {
+    return 'g' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  }
+
+  async function generateHttpFile() {
+    if (!S.path || S.mode !== 'mock') return;
+    var target = S.path.replace(/\.(http|rest)\.mock$/i, '.$1');
+    if (target === S.path) { toast('文件名不是 .http.mock，无法推导目标'); return; }
+    var routes = (S.parsed && S.parsed.requests) || [];
+    if (!routes.length) { toast('还没有路由，没什么可生成的'); return; }
+
+    var port = (S.mockState && S.mockState.port) || 8787;
+    var baseUrl = 'http://127.0.0.1:' + port;
+
+    var existing = null;
+    try {
+      var r = await invoke('http/readFile', { path: target });
+      existing = String(r.content == null ? '' : r.content);
+    } catch (e) { existing = null; }
+    var isNew = existing == null;
+    var targetName = target.split(/[\\/]/).pop();
+
+    /* 已经有的（方法 + URL）不再追加 */
+    var have = {};
+    if (!isNew) {
+      try {
+        var doc = H.parseHttpFile(existing, { fileName: targetName });
+        (doc.requests || []).forEach(function (q) {
+          have[(String(q.method).toUpperCase() + ' ' + q.url).toLowerCase()] = true;
+        });
+      } catch (e) { }
+    }
+
+    var segs = [];
+    routes.forEach(function (rt) {
+      var url = '{{mockBase}}' + (rt.path || '/');
+      var key = (String(rt.method).toUpperCase() + ' ' + url).toLowerCase();
+      if (have[key]) return;
+      have[key] = true;
+      var ct = (rt.headers || []).find(function (h) { return /^content-type$/i.test(h.k); });
+      var lines = [
+        '### [mock] ' + (rt.title || rt.name || rt.path),
+        String(rt.method).toUpperCase() + ' ' + url,
+        'Accept: application/json'
+      ];
+      if (ct && ct.v) lines.push('Content-Type: ' + ct.v);
+      segs.push(lines.join('\n'));
+    });
+
+    if (!segs.length) {
+      toast('这些路由已经都在 ' + targetName + ' 里了，没有新增');
+      return;
+    }
+
+    var text;
+    if (isNew) {
+      text = '# @file_id ' + mockGenId() + '\n' +
+        '# 由 ' + (S.name || 'mock') + '.http.mock 生成：改请求不会回写 mock，两边各管各的\n' +
+        '\n' +
+        '@mockBase = ' + baseUrl + '\n' +
+        '\n' + segs.join('\n\n') + '\n';
+    } else {
+      text = existing;
+      if (!/@mockBase\s*=/.test(text)) {
+        /* 补在文件头：第一个 ### 之前 */
+        var arr = text.split('\n');
+        var first = arr.length;
+        for (var i = 0; i < arr.length; i++) {
+          if (/^#{3,}/.test(arr[i].trim())) { first = i; break; }
+        }
+        arr.splice(first, 0, '@mockBase = ' + baseUrl);
+        text = arr.join('\n');
+      }
+      if (!/\n$/.test(text)) text += '\n';
+      text += '\n' + segs.join('\n\n') + '\n';
+    }
+
+    try {
+      await invoke('http/writeFile', { path: target, content: text });
+    } catch (e) {
+      toast('生成失败：' + esc(e.message || e));
+      return;
+    }
+    toast('已写入 ' + targetName + '（' + segs.length + ' 段）');
+    await openPath(target);
+  }
+
+
+
   function updateFoot() {
     if (!E.foot) return;
     var p = S.parsed || { requests: [], warnings: [] };
-    var parts = ['请求 ' + ((p.requests || []).length) + ' 个'];
+    var parts;
+    if (S.mode === 'mock') {
+      var rs = p.requests || [];
+      var on = rs.filter(function (r) { return !r.disabled; }).length;
+      parts = ['路由 ' + rs.length + ' 条', '启用 ' + on + ' 条'];
+      if (p.disabled) parts.push('本文件已关闭');
+      var ms = S.mockState;
+      parts.push(ms && ms.running ? ('监听 ' + ms.host + ':' + ms.port) : '服务未启动');
+      if ((p.warnings || []).length) parts.push('⚠ ' + p.warnings.length + ' 条提示');
+      parts.push(S.path ? '磁盘已绑定' : '未绑定磁盘');
+      if (E.foot) E.foot.textContent = parts.join(' · ');
+      var hintM = document.getElementById('paFeFootHint');
+      if (hintM) hintM.textContent = '● 开关该路由 · Ctrl+S 保存 · ? 看教程';
+      return;
+    }
+    parts = ['请求 ' + ((p.requests || []).length) + ' 个'];
     var names = Object.keys(S.envs || {});
     if (names.length) parts.push('环境 ' + (S.activeEnv || '未选'));
     if ((p.warnings || []).length) parts.push('⚠ ' + p.warnings.length + ' 条提示');
@@ -1922,6 +2308,7 @@
     try {
       var r = await invoke('http/readFile', { path: p });
       S.path = r.path || p;
+      S.mode = isMockPath(S.path) ? 'mock' : 'http';
       S.dir = r.dir || dirOf(S.path);
       S.name = r.name || '';
       setDoc(r.content || '');
@@ -1954,6 +2341,7 @@
       }
       enterMode();
       if (ta) ta.focus();
+      maybeShowHelpOnce();
       return true;
     } catch (e) {
       if (opts.restore) { S.open = false; S.collapsed = false; if (edge) edge.classList.remove('on'); return false; }
@@ -2449,6 +2837,20 @@
     byId('paFeRunAll').onclick = function () { runAll(); };
     byId('paFeClose').onclick = function () { collapse(); };
 
+    /* mock 专有：三处都在 mock 模式下才可见 */
+    var mTog = byId('paFeMockToggle');
+    if (mTog) mTog.onclick = function () { toggleCollectionDisabled(); };
+    var mGen = byId('paFeMockGen');
+    if (mGen) mGen.onclick = function () { generateHttpFile(); };
+    var mRel = byId('paFeMockReload');
+    if (mRel) mRel.onclick = function () {
+      reparse();
+      if (window.POLARIS_MOCKPAGE && window.POLARIS_MOCKPAGE.refresh) window.POLARIS_MOCKPAGE.refresh();
+      toast('已重载：' + ((S.parsed.requests || []).length) + ' 条路由');
+    };
+    var mHelp = byId('paFeHelp');
+    if (mHelp) mHelp.onclick = function (e) { e.stopPropagation(); openMockHelp(null); };
+
     /* S3.1：标题条拖动浮层（双击复位） */
     bindPaneDrag();
     /* S3.4：拖下边界把浮层拉大（双击复位） */
@@ -2548,6 +2950,14 @@
         return;
       }
       var b = t.closest('.pa-fe-run');
+      var md = t.closest('.pa-fe-mockdot');
+      if (md) {
+        e.preventDefault();
+        e.stopPropagation();
+        var mri = Number(md.getAttribute('data-ri'));
+        if (isFinite(mri)) toggleRouteDisabled(mri);
+        return;
+      }
       if (!b) return;
       e.preventDefault();
       e.stopPropagation();
@@ -2691,6 +3101,12 @@
       openInForm: openInForm,     /* S2.3：源码 → 表单，把这一段开成请求 tab */
       buildMultipart: buildMultipart, /* S8.1：表单模式的 multipart 发送复用同一份字节组装 */
       openContent: openContent,
+      /* mock：openPath 已经按扩展名自动切模式，这里额外给几个入口 */
+      isMockPath: isMockPath,
+      openHelp: function (mode) { openMockHelp(0, mode); },
+      setMockState: function (st) { S.mockState = st; updateFoot(); },
+      toggleRoute: toggleRouteDisabled,
+      generateHttpFile: generateHttpFile,
       ensureFresh: ensureFresh,   /* S4.2：插身份行后让源码视图跟上磁盘（不脏才重读） */
       pickAndOpen: pickAndOpen,
       pickNative: pickNative,
