@@ -24,8 +24,9 @@
 - 端口默认统一 **8787**（`ui/lan-page.js` 的 `DEFAULT_PORT`、`share.rs` 的 `PORT_DEFAULT`、mock 面板三处必须一致）。
   谁先起谁定端口，另一个复用，实际端口以 `start` 返回值为准。
 - 暴露面只增不减：只有 mock 绑 `127.0.0.1`；分享一起来重绑 `0.0.0.0`；分享停了不缩回去。
-- dev 环境仍是两个 Node 服务，共用监听只在真二进制上成立 → 由 `tools/share-wire.test.mjs` 用真二进制验。
-- 测试面：`tools/verify.mjs` = **99** 项，`tools/all.mjs` = **23 个文件**（含 wire 测试，无二进制时 skip）。
+- dev 环境仍是两个 Node 服务，共用监听只在真二进制上成立 → 由 `tools/share-wire.test.mjs`（端口复用、
+  开关独立）和 `tools/lan-gate.test.mjs`（用本机局域网 IP 连自己，验非回环来源被 403）两条真二进制测试兜住。
+- 测试面：`tools/verify.mjs` = **99** 项，`tools/all.mjs` = **24 个文件**（含上两条 wire 测试，没有二进制时 skip）。
 - **1.1.5 新增请求体 JSON 上色 + 美化/压缩**（`ui/app.js` 的 `jsonHighlightEditor` / `transformJson`、
   `ui/app.css` 的 `.hl-edit/.hl-pre/.hl-ta`、`ui/json-view.js` 导出 `hlJSON`）。
   高亮是「透明字 textarea 叠在彩色 pre 上」，两层必须 `font-family:inherit` —— pre 的 UA 默认是

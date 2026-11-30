@@ -72,3 +72,10 @@ jobs:
       - name: 分享服务线格式与门禁（真二进制）
         shell: bash
         run: node tools/share-wire.test.mjs
+
+      # 共用监听的两条门禁：从**本机局域网 IP** 连自己，peer 才不是回环，
+      # 才能验到「端口绑 0.0.0.0 之后 mock 仍然只对本机开放」。
+      # 没有非回环网卡的环境（容器）会自动 skip。
+      - name: 共用监听的门禁（真二进制）
+        shell: bash
+        run: node tools/lan-gate.test.mjs
