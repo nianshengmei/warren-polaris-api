@@ -7,6 +7,23 @@
 
 ---
 
+## ★ 最新进展（2026-11-30，来不及看全文就先读这段）
+
+`main` = `564ddc4`，CI（ubuntu / windows / macos 三平台 `cargo build --locked`）**全绿**。
+
+- **mock 已并入 `main`**：`feat(mock)` + `fix(mock)` 两个提交，`.http.mock` 变成真能被访问的本地接口服务。
+  设计在 `docs/design-mock.md`，实现在 `backend/src/mock.rs` + `ui/mock-routes.js` / `mock-panel.js` / `mock-tutorial.js`。
+- 版本号仍是 **1.0.0**（mock 属 1.1.0，发版时才动那五处版本位）。**没发过 release。**
+- 测试面比下文写的多：`node tools/all.mjs` = **19 个文件**（不是 14），`tools/verify.mjs` = **75** 项，
+  `verify-ui/check-mock.mjs` = **47** 项（真浏览器 + 真请求到 8787）。
+- ⚠ **已知未修**：`backend/src/main.rs` 的 `default_results_dir()` 在 `DBX_PLUGIN_DATA_DIR`
+  分支里又 join 了一次 `com.warren.polaris.api`，形成 `.../<id>/<id>/results`；
+  老结果点详情会报「不存在」。建议单独出 **1.0.1** 修，别混进 1.1.0。
+- 踩坑：mock 浮层首次进入 420 ms 后会自动弹教程（`maybeShowHelpOnce`），
+  e2e 里要「先断言它会弹，再关掉」，否则遮罩吃掉后续点击。
+
+---
+
 ## 0. 一句话现状
 
 1.0.0 的 **M1–M6 全部完成**，`S2.5a/b/c/d + S2.6 + S3.1–3.4 + S4.1–4.6 + S5.1–5.4 + S6.1–6.3 + S7.1` 全绿，
@@ -53,9 +70,9 @@ node -v        # 需要 >= 18，建议 22
 
 # 3) 自检：应当全绿，且 git 历史完整（最新一条是 S7.1 格式冻结）
 cd warren-polaris-api
-git log --oneline | head -3      # 最新一条应是 S7.1 数据格式冻结
-git status --short               # 应为空（或只有 HANDOFF.md）
-node tools/all.mjs               # 14 个文件全绿
+git log --oneline | head -3      # 最新一条应是「fix(mock): 修 CI 编译错误」(564ddc4)
+git status --short               # 应为空
+node tools/all.mjs               # 19 个文件全绿
 
 # 4) 起本地调试环境，浏览器打开 http://127.0.0.1:8899
 node dev/dev-server.mjs
@@ -250,7 +267,7 @@ cd ../verify-ui && node check-s61.mjs && node check-s71.mjs
 
 ```bash
 git clone https://github.com/nianshengmei/warren-polaris-api.git
-cd warren-polaris-api && git log --oneline -1   # 应能看到 a500446 及其后的 S2.5d 提交
+cd warren-polaris-api && git log --oneline -1   # 应是 564ddc4 fix(mock): 修 CI 编译错误
 ```
 
 代码、20 个提交的历史、本交接单全都在这。缺的只有 `verify-ui/` 和 `dev-workspace/`（见第 1 节）。
