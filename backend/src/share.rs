@@ -3,7 +3,7 @@
  * **定位：哑管道。** 它只做四件事：
  *   1. 监听、解析 HTTP/1.1（照抄 mock.rs 那套，连 `write_head` 的空行坑一起抄过来）
  *   2. token 门禁（字符串比较）
- *   3. 把 UI 预先生成好的静态制品原样返回（pair.json / state.json / versions/*）
+ *   3. 把 UI 预先生成好的静态制品原样返回（pair.json、state.json、versions 下的文件）
  *   4. 把写请求落进 `inbox/<id>.req.json`，由 UI 异步取走处理
  *
  * **这里绝对不做的事**：不验 RSA、不判锁、不分配版本号、不做哈希、不做加解密。

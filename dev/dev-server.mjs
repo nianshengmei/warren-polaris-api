@@ -17,6 +17,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as MockSvc from './mock-svc.mjs';
+import * as ShareSvc from './share-svc.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
@@ -215,6 +216,13 @@ const handlers = {
   'mock/reload': async (p) => MockSvc.reload(p.routes),
   'mock/status': async (p) => MockSvc.status(p.since),
   'mock/clearLog': async () => MockSvc.clearLog(),
+
+  /* 局域网分享：与 backend/src/share.rs 的五个方法一一对应 */
+  'share/start': async (p) => ShareSvc.start(p.host, p.port, p.root, p.fallback),
+  'share/stop': async () => ShareSvc.stop(),
+  'share/status': async () => ShareSvc.status(),
+  'share/inbox': async () => ShareSvc.listInbox(),
+  'share/resolve': async (p) => ShareSvc.resolveCommit(p.id, p.shareId, p.result),
 
   'http/request': async (p) => doRequest(p),
 
