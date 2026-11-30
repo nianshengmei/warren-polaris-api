@@ -548,7 +548,7 @@ fn read_request(stream: &TcpStream) -> Option<Req> {
     let path = if path.len() > 1 { path.trim_end_matches('/').to_string() } else { path };
     let path = if path.is_empty() { "/".to_string() } else { path };
 
-    Some(Req { method, path, query, headers })
+    Some(Req { method, path, headers })
 }
 
 fn percent_decode(s: &str) -> String {
@@ -801,7 +801,8 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
     let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    // 括号不能省：if 是块表达式，写成 `if .. {} else {} as u32` 会被解析到 else 分支上。
+    let m = (if mp < 10 { mp + 3 } else { mp - 9 }) as u32;
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
