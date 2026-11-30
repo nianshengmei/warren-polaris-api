@@ -215,7 +215,49 @@ check('查结果拿到 200 而不是 pending', after.status === 200 && /"status"
 const wrongMethod = parse(await raw(port, `GET /_wpa/lock?shareId=${SID} HTTP/1.1\r\nHost: x\r\nX-WPA-Token: ${TOKEN}\r\nConnection: close\r\n\r\n`));
 check('GET /lock → 405', wrongMethod.status === 405, wrongMethod.status);
 
-/* ---------- 5. 停止 ---------- */
+/* ---------- 5. 一个监听两条路由：端口在听 ≠ mock 能用 ---------- */
+console.log('\n[共用监听]');
+
+/* 5.1 分享开着、mock 没开：非 /_wpa 路径必须是明确的 mock:off。
+       这是这次合并监听最容易做错的地方——端口开着就把请求当 mock 处理，
+       用户会看到「路径写错了」的 404，而不是「mock 没启动」。 */
+const mockOff = parse(await raw(port, 'GET /api/user HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n'));
+check('mock 没启动 → 404 且 reason=mock off',
+  mockOff.status === 404 && /"mock"\s*:\s*"off"/.test(mockOff.body),
+  { s: mockOff.status, b: mockOff.body.slice(0, 100) });
+check('mock 关着时分享端点照旧可用',
+  parse(await raw(port, 'GET /_wpa/ping HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n')).status === 200);
+
+/* 5.2 起 mock：必须复用同一个端口，而不是再 bind 一个 */
+const mStart = await call('mock/start', {
+  host: '127.0.0.1', port,
+  routes: [{ method: 'GET', path: '/api/user', status: 200, body: '{"ok":true}', interfaceId: 'wire' }],
+});
+const mres = (mStart && (mStart.result || mStart)) || {};
+check('mock/start 成功', !!mres.running, mres);
+check('mock 复用了分享的端口', mres.port === port, { mock: mres.port, share: port });
+check('mock/start 明确报 reused', mres.reused === true, mres.reused);
+check('mock/start 明确报 shared', mres.shared === true, mres.shared);
+
+const hit = parse(await raw(port, 'GET /api/user HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n'));
+check('同端口上 mock 路由命中 200', hit.status === 200, hit.status);
+check('mock body 原样返回', /"ok":true/.test(hit.body), hit.body.slice(0, 60));
+
+/* 5.3 mock/status 要能看出「端口是共用的」 */
+const mStatus = await call('mock/status', { since: 0 });
+const mst = (mStatus && (mStatus.result || mStatus)) || {};
+check('mock/status 报 shared=true', mst.shared === true, mst.shared);
+check('mock/status 报 listenHost', typeof mst.listenHost === 'string', mst.listenHost);
+
+/* 5.4 关 mock、分享还在：端口继续监听，但 mock 路径立刻回到 mock:off */
+await call('mock/stop', {});
+const afterStop = parse(await raw(port, 'GET /api/user HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n'));
+check('停 mock 后端口没关（分享还在用）', afterStop.status === 404, afterStop.status);
+check('停 mock 后回的是 mock off，不是「路径没匹配」', /"mock"\s*:\s*"off"/.test(afterStop.body), afterStop.body.slice(0, 100));
+check('停 mock 后分享端点仍然 200',
+  parse(await raw(port, 'GET /_wpa/ping HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n')).status === 200);
+
+/* ---------- 6. 停止 ---------- */
 console.log('\n[停止]');
 const sres = await call('share/stop', {});
 check('share/stop 返回 ok', !!(sres && (sres.result || sres).ok), sres);

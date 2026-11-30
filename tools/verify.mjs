@@ -9,7 +9,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const VERSION = '1.2.0';
+const VERSION = '1.2.1';
 let pass = 0;
 function ok(name, fn) { fn(); pass++; console.log('  ok  ' + name); }
 function read(p) { return fs.readFileSync(path.join(root, p), 'utf8'); }
@@ -1031,10 +1031,11 @@ ok('mock：零新依赖（CI 是 --locked，加依赖会让五平台全红）', 
   assert(!/^(tiny_http|axum|hyper|tokio)\s*=/m.test(depLines), 'Cargo.toml 不能引入 HTTP 框架/tokio');
   const lock = read('backend/Cargo.lock');
   assert(!/name = "tiny_http"/.test(lock), 'Cargo.lock 不能出现 tiny_http');
-  const mrs = read('backend/src/mock.rs');
-  assert(/std::net::TcpListener/.test(mrs), 'mock 服务要用 std::net 手写');
+  /* 1.2.1 起监听搬到了 gateway.rs（一个端口同时服务 mock 和分享），所以两个文件合起来看 */
+  const mrs = read('backend/src/mock.rs') + read('backend/src/gateway.rs');
+  assert(/TcpListener::bind/.test(mrs), '要用 std::net 手写监听，不引框架');
   assert(/set_nonblocking\(true\)/.test(mrs), 'accept 要非阻塞轮询，否则停监听关不掉');
-  assert(/Connection: close/.test(mrs), '不实现 keep-alive，统一 close');
+  assert(/Connection: close/.test(read('backend/src/mock.rs')), '不实现 keep-alive，统一 close');
 });
 
 ok('mock：CORS 四条必须在（少一条前端就调不通）', () => {
@@ -1319,6 +1320,34 @@ ok('P1 不假装接收提交', () => {
   /* 这一版还没有版本和锁；收到提交必须明确回 501，不能悄悄丢进 inbox 让人以为成功了 */
   assert(/E_NOT_IMPLEMENTED/.test(lp), '未实现功能要回明确错误码');
   assert(/share\/resolve/.test(lp), '处理完要回结果并清 inbox');
+});
+
+ok('mock 与分享共用一个监听（不是各开一个端口）', () => {
+  const gw = read('backend/src/gateway.rs');
+  const mk = read('backend/src/mock.rs');
+  const sh = read('backend/src/share.rs');
+  assert(/starts_with\("\/_wpa\/"\)/.test(gw), 'gateway 要按 /_wpa 前缀分派');
+  assert(/mock::handle/.test(gw) && /share::handle/.test(gw), '两条路由都要接上');
+  assert(/TcpListener::bind/.test(gw), 'gateway 才是唯一 bind 的地方');
+  assert(!/TcpListener::bind/.test(mk), 'mock 不能再自己 bind（会变成两个端口）');
+  assert(!/TcpListener::bind/.test(sh), 'share 不能再自己 bind（会变成两个端口）');
+  assert(/gateway::ensure/.test(mk) && /gateway::ensure/.test(sh), '两边都要向 gateway 要端口');
+  assert(/release_if_idle/.test(gw), '两个开关都关了才还端口');
+});
+
+ok('端口开着 ≠ mock 能用', () => {
+  const mk = read('backend/src/mock.rs');
+  const gw = read('backend/src/gateway.rs');
+  assert(/if !is_running\(\)/.test(mk), 'mock 没启动要先拦下');
+  assert(/"mock": "off"/.test(mk), '要明确回 mock:off，不能让人以为是路径写错');
+  assert(/is_loopback/.test(mk) && /"mock": "local-only"/.test(mk),
+    '共用端口后可能绑在 0.0.0.0，必须挡掉非本机来源');
+  assert(/is_lan\(\)/.test(mk), '显式开了局域网才放行');
+  /* 端口默认值三处必须一致：mock 面板、分享面板、share.rs */
+  assert(/DEFAULT_PORT = 8787/.test(read('ui/lan-page.js')), 'UI 分享默认端口要跟 mock 一致');
+  assert(/const PORT_DEFAULT: u16 = 8787/.test(read('backend/src/share.rs')), 'share 默认端口要跟 mock 一致');
+  assert(/ensure\(bind_host, want\)/.test(read('backend/src/share.rs')) || /gateway::ensure/.test(read('backend/src/share.rs')), 'share 要复用端口而不是抢占');
+  assert(/共用监听/.test(gw), 'gateway 的注释里要写清共用语义');
 });
 
 console.log('\n' + pass + ' checks passed');

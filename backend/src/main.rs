@@ -26,21 +26,28 @@
 //   ws/send                往连接里发一条消息
 //   ws/close               断开连接
 //   ws/list                列出还活着的连接（UI 重载后清点用）
-//   mock/start             起 mock 服务（127.0.0.1:8787 起，占用则 +1）
-//   mock/stop              停监听，释放端口
+//   mock/start             起 mock（与分享共用一个监听；127.0.0.1:8787 起，占用则顺延）
+//   mock/stop              只关 mock 开关，端口由分享和 mock 共用
 //   mock/reload            换路由表（文件保存后热重载，不重启服务）
 //   mock/status            服务状态 + 增量访问日志
 //   mock/clearLog          清空访问日志
 //
 // 局域网分享（1.2.0）：
 //   share/start            起监听（哑管道，零密码学；见 share.rs 文件头）
-//   share/stop             停监听，释放端口
+//   share/stop             只关分享开关，端口由分享和 mock 共用
 //   share/status           服务状态 + inbox 积压数
 //   share/inbox            UI 拉待处理写请求（有分享时每 ~800ms 一次）
 //   share/resolve          UI 处理完一条：写结果 + 删 inbox 文件
+//
+// 共用监听（1.2.1）：
+//   一个 TcpListener 同时服务 mock 和分享，路径以 /_wpa 开头的交给 share，其余给 mock。
+//   共用端口不等于共用开关：mock 没启动时端口照样在听，但那是因为分享在用，
+//   回的是 404 {"mock":"off"}，不是「路径没匹配」。见 gateway.rs。
 
+mod gateway;
 mod mock;
 mod share;
+mod wire;
 
 use std::collections::HashMap;
 use std::fs;
@@ -924,13 +931,13 @@ fn handle_mock_start(params: Value) -> Result<Value, PluginError> {
     mock::start(host, port, routes).map_err(|e| PluginError::new(-32000, format!("启动 mock 服务失败：{e}")))
 }
 
-/// 分享服务默认绑 0.0.0.0（要让局域网进来），端口 17878，占用就报错不静默顺延
-/// —— 端口静默漂移会让所有人的地址簿立刻失准（docs/design-lan-share.md §2.1）。
+/// 分享服务默认绑 0.0.0.0（要让局域网进来），端口跟 mock 一样是 8787——两者共用
+/// 一个监听。端口被占就往后顺延，实际端口会回到返回值里，UI 必须用它。
 fn handle_share_start(params: Value) -> Result<Value, PluginError> {
     let host = param_str(&params, "host").unwrap_or("0.0.0.0");
-    let port = params.get("port").and_then(Value::as_u64).unwrap_or(17878) as u16;
+    let port = params.get("port").and_then(Value::as_u64).unwrap_or(8787) as u16;
     let root = param_str(&params, "root").unwrap_or("");
-    let fallback = params.get("fallback").and_then(Value::as_bool).unwrap_or(false);
+    let fallback = params.get("fallback").and_then(Value::as_bool).unwrap_or(true);
     share::start(host, port, root, fallback)
         .map_err(|e| PluginError::new(-32000, format!("启动分享服务失败：{e}")))
 }

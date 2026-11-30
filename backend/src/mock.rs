@@ -1,32 +1,32 @@
 // backend/src/mock.rs — 把 .http.mock 里的路由变成真能被访问的 HTTP 接口。
 //
 // 设计取舍（见 docs/design-mock.md）：
-//   · 零新依赖：用 std::net::TcpListener 手写极小 HTTP/1.1，**不引 tiny_http/axum**。
+//   · 零新依赖：手写极小 HTTP/1.1，**不引 tiny_http/axum**。
 //     CI 是 `cargo build --locked`，加依赖就要动 Cargo.lock，而本地没有 cargo 能验证；
 //     另外现有 reqwest 是 blocking feature，混进 tokio 会让两种并发模型打架。
 //   · 每连接 `Connection: close`：不实现 keep-alive/chunked，换来实现足够小、不会有半包问题。
 //   · 路由表由 UI 下发（UI 侧才有 .http 解析器），这里只负责「查表 + 回包」。
 //     两套语法解析器会漂移，这是本文件最重要的一条边界。
-//   · 独立线程 + 非阻塞 accept 轮询：绝不阻塞 PluginServer 的 stdio 主循环（一卡整个工作台假死）。
+//   · 监听不在这里：1.2.1 起 mock 和局域网分享共用一个 TcpListener（gateway.rs），
+//     请求由 gateway 读好再交给 handle()。本文件因此**不知道端口号怎么来的**，
+//     只负责「这个请求要不要给它 mock 的响应」。
+//   · 共用端口的代价是要自己把门：mock 没启动 → 404 mock:off；没开局域网 → 403。
 
 use std::collections::{HashMap, VecDeque};
-use std::io::{BufRead, BufReader, Write};
-use std::net::{TcpListener, TcpStream};
+use std::io::Write;
+use std::net::{IpAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Mutex, OnceLock, RwLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
+use crate::wire::Request as Req;
+
 /// 访问日志上限。`_results/` 刚因为无限增长改过，这里从一开始就设死。
 const LOG_CAP: usize = 200;
-const PORT_MIN: u16 = 8787;
-const PORT_MAX: u16 = 8797;
-/// accept 轮询间隔：停止监听最多等这么久，不会被一个阻塞的 accept 卡住。
-const ACCEPT_POLL: Duration = Duration::from_millis(50);
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
-const MAX_HEAD_BYTES: usize = 32 * 1024;
 const DELAY_MAX_MS: u64 = 30_000;
 
 /* ===================== 路由 ===================== */
@@ -163,7 +163,6 @@ struct State {
     log: Mutex<VecDeque<Value>>,
     seq: AtomicU64,
     hits: Mutex<HashMap<String, u64>>,
-    stop: Mutex<Option<Arc<AtomicBool>>>,
 }
 
 fn state() -> &'static State {
@@ -176,7 +175,6 @@ fn state() -> &'static State {
         log: Mutex::new(VecDeque::new()),
         seq: AtomicU64::new(0),
         hits: Mutex::new(HashMap::new()),
-        stop: Mutex::new(None),
     })
 }
 
@@ -190,83 +188,31 @@ fn now_millis() -> u64 {
 /* ===================== 启动 / 停止 ===================== */
 
 pub fn start(host: &str, want_port: u16, routes: Value) -> Result<Value, String> {
-    stop();
-
     let bind_host = if host.trim().is_empty() { "127.0.0.1" } else { host.trim() };
     let table = routes_from_json(&routes);
+
+    /* 监听由 gateway 统一持有（一个端口同时服务 mock 和分享）。这里只声明：
+       「我要的这个暴露面能覆盖到吗」，端口以实际返回的为准。
+       不调 stop()：已经起来就复用，省掉一次关端口/抢端口的抖动。 */
+    let info = crate::gateway::ensure(bind_host, want_port)?;
+    let port = info.get("port").and_then(Value::as_u64).unwrap_or(0) as u16;
+
     {
         let st = state();
         *st.table.write().unwrap_or_else(|e| e.into_inner()) = table.clone();
         *st.host.lock().unwrap_or_else(|e| e.into_inner()) = bind_host.to_string();
-    }
-
-    // 端口回退：从 wish（缺省 8787）往后试到 8797，都占用就让系统分配一个。
-    let mut picked: Option<(TcpListener, u16)> = None;
-    let first = if want_port >= PORT_MIN && want_port <= PORT_MAX { want_port } else { PORT_MIN };
-    let mut p = first;
-    while p <= PORT_MAX {
-        if let Ok(l) = TcpListener::bind((bind_host, p)) {
-            picked = Some((l, p));
-            break;
-        }
-        p += 1;
-    }
-    let (listener, port) = match picked {
-        Some(x) => x,
-        None => {
-            let l = TcpListener::bind((bind_host, 0u16)).map_err(|e| {
-                format!("端口 {}–{} 都被占用，且系统分配也失败：{}", PORT_MIN, PORT_MAX, e)
-            })?;
-            let actual = l.local_addr().map(|a| a.port()).unwrap_or(0);
-            (l, actual)
-        }
-    };
-
-    if listener.set_nonblocking(true).is_err() {
-        return Err("无法把监听器设为非阻塞，mock 服务未启动".to_string());
-    }
-
-    let stop_flag = Arc::new(AtomicBool::new(false));
-    {
-        let st = state();
         st.port.store(port as u64, Ordering::SeqCst);
         st.running.store(true, Ordering::SeqCst);
-        *st.stop.lock().unwrap_or_else(|e| e.into_inner()) = Some(stop_flag.clone());
         st.hits.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
-
-    let flag = stop_flag.clone();
-    thread::Builder::new()
-        .name("wpa-mock".to_string())
-        .spawn(move || {
-            // listener 归本线程所有：循环一退出就 drop，端口立刻释放。
-            while !flag.load(Ordering::SeqCst) {
-                match listener.accept() {
-                    Ok((stream, addr)) => {
-                        let peer = addr.ip().to_string();
-                        // 每个连接一个线程；mock 是低并发场景，够用且实现最简单
-                        let _ = thread::Builder::new()
-                            .name("wpa-mock-conn".to_string())
-                            .spawn(move || serve(stream, peer));
-                    }
-                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(ACCEPT_POLL);
-                    }
-                    Err(_) => thread::sleep(ACCEPT_POLL),
-                }
-            }
-            // 显式 drop 再置 stopped：这样 stop() 一看到 running=false 就知道端口已经还回去了，
-            // 紧接着的 start 才能拿到同一个端口号。
-            drop(listener);
-            mark_stopped();
-        })
-        .map_err(|e| format!("启动 mock 线程失败：{}", e))?;
 
     Ok(json!({
         "running": true,
         "host": bind_host,
         "port": port,
         "routes": count_enabled(&table),
+        "reused": info.get("reused").cloned().unwrap_or(json!(false)),
+        "shared": crate::share::is_running(),
     }))
 }
 
@@ -274,19 +220,14 @@ fn count_enabled(t: &[Route]) -> usize {
     t.iter().filter(|r| r.enabled).count()
 }
 
+pub fn is_running() -> bool {
+    state().running.load(Ordering::SeqCst)
+}
+
 pub fn stop() -> Value {
-    let st = state();
-    let flag = st.stop.lock().unwrap_or_else(|e| e.into_inner()).take();
-    if let Some(f) = flag {
-        f.store(true, Ordering::SeqCst);
-        // 等 accept 轮询收尾，确保端口真的释放（否则紧接着 start 会 bind 到下一个端口）。
-        // 有上限：宁可端口晚一点释放，也不能让 UI 卡在一个永不返回的命令上。
-        let deadline = Instant::now() + Duration::from_millis(500);
-        while st.running.load(Ordering::SeqCst) && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(10));
-        }
-    }
+    /* 只关自己的开关；监听是共用的，得等分享也停了才还端口。 */
     mark_stopped();
+    crate::gateway::release_if_idle();
     json!({ "ok": true })
 }
 
@@ -328,6 +269,11 @@ pub fn status(since: u64) -> Value {
         "running": st.running.load(Ordering::SeqCst),
         "host": host,
         "port": port,
+        /* 监听是共用的：actualHost 才是端口真正的暴露面（分享开着时是 0.0.0.0），
+           host 是 mock 自己的意图（决定要不要放行局域网来源）。 */
+        "listenHost": crate::gateway::host(),
+        "shared": crate::share::is_running(),
+        "lan": is_lan(),
         "seq": st.seq.load(Ordering::SeqCst),
         "log": log,
         "hits": hits,
@@ -336,24 +282,13 @@ pub fn status(since: u64) -> Value {
 
 /* ===================== 请求处理 ===================== */
 
-struct Req {
-    method: String,
-    path: String,
-    headers: Vec<(String, String)>,
-}
-
-fn serve(mut stream: TcpStream, peer: String) {
+pub fn handle(mut stream: TcpStream, req: Req, peer: String) {
     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
 
-    let req = match read_request(&stream) {
-        Some(r) => r,
-        None => return,
-    };
-
-    let started = Instant::now();
-
-    // 预检：一次给全，省得前端一个个试
+    /* 预检放在所有门禁之前：预检只回答"许不许发"，真正的判定在它后面那个请求上。
+       如果预检就回 404/403，浏览器只会显示一句 CORS 错误，用户看不到
+       「mock 没启动」这种人话。所以预检一次给全，让真实请求去拿可读的错误。 */
     if req.method == "OPTIONS" {
         let mut head = Vec::new();
         head.push("HTTP/1.1 204 No Content".to_string());
@@ -363,6 +298,36 @@ fn serve(mut stream: TcpStream, peer: String) {
         write_head(&mut stream, &head);
         return;
     }
+
+    /* 门禁一：开关。端口在听，只说明有人在听（可能是分享，也可能两者都在），
+       不代表 mock 能用。这里必须明确回「没启动」，不能当成 404 路径没匹配。 */
+    if !is_running() {
+        let body = json!({
+            "mock": "off",
+            "method": &req.method,
+            "path": &req.path,
+            "hint": "端口在监听，但 mock 服务没启动。点顶栏 ◎ MOCK → 启动服务。",
+        })
+        .to_string();
+        respond_json(&mut stream, 404, &body, &req, None);
+        return;
+    }
+
+    /* 门禁二：来源。共用监听之后端口可能是 0.0.0.0（因为同时在分享），
+       不挡的话整层楼都能打你本机的 mock（里面有假数据和 token）。
+       只有 mock 自己显式开了「局域网」才放行非本机来源。 */
+    if !is_lan() && !is_loopback(&peer) {
+        let body = json!({
+            "mock": "local-only",
+            "peer": peer,
+            "hint": "mock 默认只对本机开放。要发给同事，在 MOCK 面板里打开「局域网」。",
+        })
+        .to_string();
+        respond_json(&mut stream, 403, &body, &req, None);
+        return;
+    }
+
+    let started = Instant::now();
 
     let st = state();
     let table = st.table.read().unwrap_or_else(|e| e.into_inner()).clone();
@@ -510,56 +475,14 @@ fn status_text(code: u16) -> &'static str {
     }
 }
 
-fn read_request(stream: &TcpStream) -> Option<Req> {
-    let reader_stream = stream.try_clone().ok()?;
-    let mut reader = BufReader::new(reader_stream);
+fn is_loopback(peer: &str) -> bool {
+    peer.parse::<IpAddr>().map(|a| a.is_loopback()).unwrap_or(false)
+}
 
-    let mut line = String::new();
-    if reader.read_line(&mut line).ok()? == 0 {
-        return None;
-    }
-    let mut it = line.trim_end().split_whitespace();
-    let method = it.next()?.to_uppercase();
-    let target = it.next()?.to_string();
-
-    let mut headers = Vec::new();
-    let mut used = line.len();
-    loop {
-        let mut h = String::new();
-        if reader.read_line(&mut h).ok()? == 0 {
-            break;
-        }
-        used += h.len();
-        if used > MAX_HEAD_BYTES {
-            return None; // 头过大：直接断开，不做长度攻击面
-        }
-        let t = h.trim_end_matches(&['\r', '\n'][..]);
-        if t.is_empty() {
-            break;
-        }
-        if let Some(ci) = t.find(':') {
-            headers.push((t[..ci].trim().to_string(), t[ci + 1..].trim().to_string()));
-        }
-    }
-
-    // 请求行里的查询串不参与路由匹配（?a=1 与 ?a=2 是同一条路由），直接丢弃
-    let raw_path = match target.find('?') {
-        Some(i) => &target[..i],
-        None => target.as_str(),
-    };
-    // 完整 URL 形式的请求行（代理风格）也要能认：http://host/v1/x
-    let mut path = raw_path.to_string();
-    if let Some(rest) = path.strip_prefix("http://").or_else(|| path.strip_prefix("https://")) {
-        path = match rest.find('/') {
-            Some(i) => rest[i..].to_string(),
-            None => "/".to_string(),
-        };
-    }
-    let path = percent_decode(&path);
-    let path = if path.len() > 1 { path.trim_end_matches('/').to_string() } else { path };
-    let path = if path.is_empty() { "/".to_string() } else { path };
-
-    Some(Req { method, path, headers })
+/// mock 自己的暴露意图（不是端口实际的绑定地址）。决定要不要放行局域网来源。
+fn is_lan() -> bool {
+    let h = state().host.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    !(h == "127.0.0.1" || h == "::1" || h.eq_ignore_ascii_case("localhost"))
 }
 
 fn percent_decode(s: &str) -> String {

@@ -7,11 +7,25 @@
 
 ---
 
-## ★ 最新进展（2026-11-30 15:00，来不及看全文就先读这段）
+## ★ 最新进展（2026-11-30 16:40，来不及看全文就先读这段）
 
-`main` 提交见 `git log -1`；**版本 1.1.5**，CI（ubuntu / windows / macos 三平台 `cargo build --locked`）全绿。
+`main` 提交见 `git log -1`；**版本 1.2.1**，CI（ubuntu / windows / macos 三平台 `cargo build --locked`）全绿。
 （下面这段写于 1.1.0 之前，版本号/提交号已过期，历史背景仍有效。）
 
+- **1.2.1：mock 和分享合并成一个监听**（用户提的）。新增 `backend/src/gateway.rs`（唯一 bind 的地方 +
+  按 `/_wpa` 前缀分派）和 `backend/src/wire.rs`（唯一的请求读取实现）。
+  `mock::start` / `share::start` 都不再自己 bind，改向 `gateway::ensure` 要端口；
+  两个开关都关了才 `release_if_idle()` 还端口。
+- ⚠ **三条门禁别删**（删了会出事故，`tools/verify.mjs` 有断言钉着）：
+  ① mock 没启动 → `404 {"mock":"off"}`，不能当成路径没匹配；
+  ② mock 没开局域网、对端非本机 → `403 {"mock":"local-only"}`（合并后端口可能是 0.0.0.0，
+     不挡等于把 mock 和里面的 token 发布给整层楼）；
+  ③ 路由表没命中 → 原来的 `mock:miss`。
+- 端口默认统一 **8787**（`ui/lan-page.js` 的 `DEFAULT_PORT`、`share.rs` 的 `PORT_DEFAULT`、mock 面板三处必须一致）。
+  谁先起谁定端口，另一个复用，实际端口以 `start` 返回值为准。
+- 暴露面只增不减：只有 mock 绑 `127.0.0.1`；分享一起来重绑 `0.0.0.0`；分享停了不缩回去。
+- dev 环境仍是两个 Node 服务，共用监听只在真二进制上成立 → 由 `tools/share-wire.test.mjs` 用真二进制验。
+- 测试面：`tools/verify.mjs` = **99** 项，`tools/all.mjs` = **23 个文件**（含 wire 测试，无二进制时 skip）。
 - **1.1.5 新增请求体 JSON 上色 + 美化/压缩**（`ui/app.js` 的 `jsonHighlightEditor` / `transformJson`、
   `ui/app.css` 的 `.hl-edit/.hl-pre/.hl-ta`、`ui/json-view.js` 导出 `hlJSON`）。
   高亮是「透明字 textarea 叠在彩色 pre 上」，两层必须 `font-family:inherit` —— pre 的 UA 默认是

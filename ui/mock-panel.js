@@ -20,6 +20,7 @@
     host: '127.0.0.1',
     port: 0,
     lan: false,
+    shared: false,      /* 端口同时被局域网分享用着（共用监听，不是共用开关） */
     since: 0,
     log: [],
     hits: {},
@@ -111,9 +112,16 @@
       S.running = !!r.running;
       S.host = r.host || (S.lan ? '0.0.0.0' : '127.0.0.1');
       S.port = r.port || 0;
+      S.shared = !!r.shared;
       S.since = 0;
       S.log = [];
-      toast('mock 服务已启动：' + S.host + ':' + S.port);
+      if (S.shared) {
+        toast('mock 已启动：127.0.0.1:' + S.port + '（与局域网分享共用这个端口）');
+      } else if (S.port && S.port !== 8787) {
+        toast('mock 已启动：127.0.0.1:' + S.port + '（8787 被占用，顺延到了 ' + S.port + '）');
+      } else {
+        toast('mock 服务已启动：' + S.host + ':' + S.port);
+      }
     } catch (e) {
       S.error = String((e && e.message) || e);
       toast('启动失败：' + S.error);
@@ -187,6 +195,7 @@
       S.running = !!r.running;
       if (r.port) S.port = r.port;
       if (r.host) S.host = r.host;
+      S.shared = !!r.shared;
       if (typeof r.seq === 'number') S.since = r.seq;
       S.hits = r.hits || {};
       if (Array.isArray(r.log) && r.log.length) {
@@ -332,8 +341,11 @@
       '<div class="mp-row" style="margin-top:8px;color:var(--dim,#a8acba);font-size:12.5px">' +
       '  ' + st.collections + ' 个 collection · ' + st.routes + ' 条路由 · 启用 ' + st.enabled + ' 条' +
       (st.conflicts ? ' · <span class="mp-err">' + st.conflicts + ' 处冲突</span>' : '') +
-      (S.running ? '' : ' · 关掉即停监听，端口释放（不是返回 404）') +
+      (S.running ? '' : ' · 停掉后如果分享还开着，端口会继续留着；没开会一起释放') +
       '</div>' +
+      (S.running && S.shared ? '<div class="mp-row" style="margin-top:6px;color:var(--dim,#a8acba);font-size:12.5px">' +
+        '端口与「共享」共用：关掉 mock 后，分享仍在监听这个端口，但 mock 路径会明确回 <b>mock 未启动</b>，不会假装命中。' +
+        '</div>' : '') +
       (S.error ? '<div class="mp-err" style="margin-top:6px">' + esc(S.error) + '</div>' : '') +
       (S.lan && S.running ? '<div class="mp-warn" style="margin-top:6px">局域网已开放：同网段任何人都能访问，mock 里是假数据但仍无鉴权，公共网络下别常开。</div>' : '');
 

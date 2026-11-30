@@ -442,11 +442,50 @@ baseSeq !== currentSeq → 409 { code: "E_STALE", currentSeq }
 **文案原则**：密码错就说密码错，网络错就说网络错，**绝不合并成"失败"**。
 这类功能最招人烦的毛病就是"什么都报连接失败"，用户不知道下一步该干嘛。
 
+## 11.5 监听：和 mock 共用一个端口（1.2.1）
+
+分享和 mock 原本各 bind 一个端口（17878 / 8787）。实际用起来是：给同事分享一个 collection，
+要开两遍防火墙、记两个地址、还得多起一个自己不用的服务。
+
+### 11.5.1 分派规则
+
+```
+一个 TcpListener（默认 0.0.0.0:8787，只有 mock 时是 127.0.0.1:8787）
+  请求 → wire::read_request（只读这一次）
+       → path 以 /_wpa 开头 ？share::handle : mock::handle
+```
+
+- 端口以**先起来的那个**为准，另一个复用；`share/start`、`mock/start` 都返回**实际端口**，
+  UI 必须用返回值而不是用户填的值。
+- 暴露面只增不减：只有 mock 时绑 `127.0.0.1`（不惊动防火墙）；分享一起来就重绑到 `0.0.0.0`。
+  分享停了不缩回去——缩会断掉正在连的同事。
+- 两个开关都关了才真正 `drop(listener)`（`gateway::release_if_idle`）。
+
+### 11.5.2 共用端口 ≠ 共用开关（三条门禁，缺一条就出事故）
+
+| 情形 | 必须返回 | 为什么 |
+|---|---|---|
+| mock 没启动，请求非 `/_wpa` 路径 | `404 {"mock":"off","hint":"…"}` | 端口在听是因为分享在用。不能当成"路径没匹配"，否则用户会去改路径 |
+| mock 开着，但没勾「允许局域网」，对端不是本机 | `403 {"mock":"local-only"}` | 合并后端口可能是 `0.0.0.0`，不挡就等于把 mock（含里面的 token）发布给整层楼 |
+| 路由表里没有这条路径 | `404 {"mock":"miss"}`（原有） | 照旧带孩子气的候选提示 |
+
+门禁在 `mock::handle` 里，不在 gateway。gateway 只分派，不替任何一边做决定——
+分享那边有它自己的 token 门禁，语义完全不同。
+
+### 11.5.3 代价
+
+- **一个请求只读一次**：所以 `mock.rs` 原来的 `read_request` 删了，`share.rs` 的 `read_http` 也删了，
+  合成 `wire.rs`。两份实现已经漂移过一次（mock 那份根本不读 body）。
+- **mock 面板的文案要改**：以前「停监听 = 端口释放」，现在是「停掉 mock，如果分享还开着，端口留着」。
+- **dev 环境仍是两个 Node 服务**（`dev/mock-svc.mjs` / `dev/share-svc.mjs`），
+  共用监听只在真二进制上成立；所以这条行为由 `tools/share-wire.test.mjs` 用真二进制验，
+  不靠 e2e。
+
 ## 12. 与现有代码的关系
 
 | 现有 | 复用方式 |
 |---|---|
-| `backend/src/mock.rs` | 抄结构：`TcpListener` + 每连接一线程 + `read_request` / `write_head` / `cors_headers` |
+| `backend/src/mock.rs` | 结构照抄过；1.2.1 起监听归 `gateway.rs`，`wire.rs` 统一读请求 |
 | `main.rs` 方法表 | 加 `share/start` `share/stop` `share/status` `share/reload` |
 | `ui/http-store.js` | 副本就是普通 `.http` 文件，读写走同一套 `read`/`write` |
 | `wpa-workspace.json` | 副本挂进「共享」分组 |

@@ -19,6 +19,10 @@
 
   var deps = { invoke: null, files: null, onCopies: null };
 
+  /* 和 mock 共用一个端口：这个默认值必须跟 backend/src/share.rs 的 PORT_DEFAULT 一致。
+     分享和 mock 谁先起来谁决定端口，另一个复用，实际端口以 start 的返回值为准。 */
+  var DEFAULT_PORT = 8787;
+
   var S = {
     open: false,
     tab: 'near',
@@ -29,7 +33,8 @@
     home: '',
     work: '',
     root: '',           /* <work>/_shared/.wpa */
-    port: 17878,
+    port: DEFAULT_PORT,
+    mockShared: false,  /* 这个端口同时在服务 mock（共用监听） */
     running: false,
     addr: null,         /* {ip, port} 服务实际监听 */
     share: null,        /* 当前分享的元数据（含明文口令，仅内存） */
@@ -163,6 +168,7 @@
       '.lp-msg.err{background:rgba(248,81,73,.12);color:var(--err,#f85149)}',
       '.lp-msg.info{background:rgba(163,113,247,.12);color:var(--mock,#a371f7)}',
       '.lp-empty{color:var(--dim,#a8acba);font-size:12.5px;padding:18px 0;text-align:center}',
+      '.lp-note{color:var(--dim,#a8acba);font-size:11.5px;line-height:1.6;margin-top:8px}',
       '.lp-item{display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--line,rgba(127,127,127,.2));border-radius:7px;margin-bottom:8px}',
       '.lp-item:hover{border-color:rgba(163,113,247,.5)}',
       '.lp-item .nm{font-weight:600;font-size:12.5px}',
@@ -235,7 +241,7 @@
     var h = [];
     h.push('<div class="lp-card"><h4>按地址连接</h4>');
     h.push('<div class="lp-row"><label>地址</label>');
-    h.push('<input class="lp-in" id="lpAddr" placeholder="192.168.1.23:17878 或粘贴 wpa:// 分享码">');
+    h.push('<input class="lp-in" id="lpAddr" placeholder="192.168.1.23:8787 或粘贴 wpa:// 分享码">');
     h.push('<button class="lp-btn pri" id="lpPing">连接</button></div>');
     h.push('<div style="color:var(--dim);font-size:11.5px;line-height:1.6">同一网段才能连。连不上多半是防火墙拦了入站，或者公司 WiFi 禁止设备互访（AP 隔离）。</div>');
     h.push('</div>');
@@ -279,6 +285,9 @@
       h.push('<div class="lp-row"><label>口令</label><span class="lp-pass">' + esc(S.share.pass) + '</span>');
       h.push('<button class="lp-btn" id="lpCopyPass">复制</button></div>');
       h.push('<div class="lp-row"><label>地址</label><span class="lp-code">' + esc((a.ip || '') + ':' + (a.port || S.port)) + '</span></div>');
+      if (S.mockShared) {
+        h.push('<div class="lp-row"><label>端口</label><span class="lp-tag">与 MOCK 共用 ' + (a.port || S.port) + '</span></div>');
+      }
       h.push('<div class="lp-row" style="flex-direction:column;align-items:stretch"><label>分享码</label><div class="lp-code">' + esc(code) + '</div>');
       h.push('<div class="lp-row"><button class="lp-btn" id="lpCopyCode">复制分享码</button>');
       h.push('<button class="lp-btn danger" id="lpStop">停止分享</button></div></div>');
@@ -305,6 +314,8 @@
       h.push('<button class="lp-btn" id="lpRoll">换一个</button></div>');
       h.push('<div class="lp-row"><label>端口</label><input class="lp-in" id="lpPort" value="' + S.port + '" style="max-width:110px">');
       h.push('<button class="lp-btn pri" id="lpStart">开始分享</button></div>');
+      h.push('<div class="lp-note">和 MOCK 共用同一个端口（默认 ' + DEFAULT_PORT + '）。关掉 MOCK 不影响分享；' +
+        '端口开着也不代表 mock 能用，两边的开关是分开的。</div>');
     }
     h.push('</div>');
     return h.join('');
@@ -537,7 +548,7 @@
 
     var role = (body.querySelector('#lpRole') || {}).value || 'edit';
     var pass = (body.querySelector('#lpPass') || {}).value || '';
-    var port = Number((body.querySelector('#lpPort') || {}).value) || 17878;
+    var port = Number((body.querySelector('#lpPort') || {}).value) || DEFAULT_PORT;
     if (String(pass).length < 6) { say('err', '口令至少 6 位'); return; }
 
     busy(true);
@@ -615,6 +626,7 @@
       S.running = true;
       S.addr = { ip: (started && started.ip) || '127.0.0.1', port: (started && started.port) || port };
       S.port = S.addr.port;
+      S.mockShared = !!(started && started.shared);
       S.share = { shareId: shareId, collection: name, pass: pass, readonly: role === 'ro', token: token };
 
       /* 8. 记下本机地址 */
@@ -623,7 +635,9 @@
       await writeJson(identityPath(), S.me);
       startInboxPolling();
 
-      say('ok', '分享已开始。把口令大字那行告诉对方，或把分享码发给他。');
+      say('ok', '分享已开始。把口令大字那行告诉对方，或把分享码发给他。' +
+        (S.port !== port ? '（' + port + ' 被占用，实际用了 ' + S.port + '）' : '') +
+        (S.mockShared ? ' 端口 ' + S.port + ' 与 MOCK 共用。' : ''));
     } catch (e) {
       say('err', errText(e));
     } finally { busy(false); }
@@ -663,7 +677,7 @@
         var u = new URL(s);
         return {
           host: u.hostname,
-          port: Number(u.port) || 17878,
+          port: Number(u.port) || DEFAULT_PORT,
           shareId: decodeURIComponent(String(u.pathname || '').replace(/^\//, '')),
           name: u.searchParams.get('n') || '',
           fp: u.searchParams.get('fp') || ''
@@ -672,12 +686,12 @@
     }
     var m = /^([^\s:]+):(\d{1,5})$/.exec(s);
     if (m) return { host: m[1], port: Number(m[2]), shareId: '', name: '', fp: '' };
-    return { host: s, port: 17878, shareId: '', name: '', fp: '' };
+    return { host: s, port: DEFAULT_PORT, shareId: '', name: '', fp: '' };
   }
 
   async function doPing(raw) {
     var a = parseAddr(raw);
-    if (!a) { say('err', '地址看不懂，填 192.168.1.23:17878 或粘 wpa:// 码'); return; }
+    if (!a) { say('err', '地址看不懂，填 192.168.1.23:8787 或粘 wpa:// 码'); return; }
     busy(true);
     clearMsg();
     try {
@@ -774,7 +788,7 @@
       S.me = ID.upsertPeer(S.me, {
         userId: owner.userId, name: owner.name, fingerprint: owner.fingerprint,
         ip: (S.near.addr || '').split(':')[0],
-        port: Number((S.near.addr || '').split(':')[1]) || 17878,
+        port: Number((S.near.addr || '').split(':')[1]) || DEFAULT_PORT,
         addrVer: 1, verified: true
       }, Date.now()).info;
       await writeJson(identityPath(), S.me);
@@ -886,7 +900,7 @@
         await call('share/resolve', {
           id: it.id,
           shareId: it.shareId,
-          result: { status: 501, code: 'E_NOT_IMPLEMENTED', message: '这一版还不接收改动，等 1.2.1 的版本与锁' }
+          result: { status: 501, code: 'E_NOT_IMPLEMENTED', message: '这一版还不接收改动，等下一版的版本与锁' }
         });
       }
     } catch (e) { /* sidecar 没起或方法不存在：下一轮再说 */ }
@@ -913,7 +927,9 @@
         try {
           var st = await call('share/start', { host: '0.0.0.0', port: S.port, root: S.root });
           S.running = !!(st && st.running);
+          S.mockShared = !!(st && st.shared);
           S.addr = { ip: (st && st.ip) || '127.0.0.1', port: (st && st.port) || S.port };
+          S.port = S.addr.port;
           if (S.running) startInboxPolling();
         } catch (e) { /* 端口被占：等用户手动开分享 */ }
       }

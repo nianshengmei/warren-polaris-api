@@ -25,24 +25,23 @@
  */
 
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream, UdpSocket};
+use std::io::Write;
+use std::net::{TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
-const PORT_DEFAULT: u16 = 17878;
-const ACCEPT_POLL: Duration = Duration::from_millis(50);
+use crate::wire::Request as Req;
+
+/// 默认端口跟 mock 一致：一个监听同时服务两边，端口只有一个。
+const PORT_DEFAULT: u16 = 8787;
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
-const MAX_HEAD_BYTES: usize = 32 * 1024;
-const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 const EVENTS_MAX_WAIT_MS: u64 = 30_000;
 const EVENTS_POLL: Duration = Duration::from_millis(200);
-const PORT_FALLBACK_SPAN: u16 = 20;
 
 /* ===================== 状态 ===================== */
 
@@ -51,7 +50,6 @@ struct State {
     host: Mutex<String>,
     port: AtomicU64,
     root: Mutex<PathBuf>,
-    stop: Mutex<Option<Arc<AtomicBool>>>,
 }
 
 fn state() -> &'static State {
@@ -61,7 +59,6 @@ fn state() -> &'static State {
         host: Mutex::new("0.0.0.0".to_string()),
         port: AtomicU64::new(0),
         root: Mutex::new(PathBuf::new()),
-        stop: Mutex::new(None),
     })
 }
 
@@ -91,8 +88,6 @@ fn local_ip() -> String {
 /* ===================== 启动 / 停止 ===================== */
 
 pub fn start(host: &str, want_port: u16, root: &str, fallback: bool) -> Result<Value, String> {
-    stop();
-
     let bind_host = if host.trim().is_empty() { "0.0.0.0" } else { host.trim() };
     let root_path = PathBuf::from(root);
     if root.is_empty() {
@@ -100,82 +95,21 @@ pub fn start(host: &str, want_port: u16, root: &str, fallback: bool) -> Result<V
     }
     fs::create_dir_all(&root_path).map_err(|e| format!("建分享目录失败：{}", e))?;
 
+    /* 监听由 gateway 统一持有：一个端口同时服务分享和 mock。
+       fallback 只影响「这个端口第一次被占用时」的行为，由 gateway 统一决定
+       （它总是往后试 20 个，再做系统分配），所以这里不再自己 bind。 */
     let want = if want_port == 0 { PORT_DEFAULT } else { want_port };
-    let listener = match TcpListener::bind((bind_host, want)) {
-        Ok(l) => l,
-        Err(e) => {
-            if !fallback {
-                return Err(format!("端口 {} 被占用（{}）。换一个端口再试。", want, e));
-            }
-            let mut got: Option<TcpListener> = None;
-            let mut p = want.saturating_add(1);
-            let end = want.saturating_add(PORT_FALLBACK_SPAN);
-            /* 不要写成 `while p <= end { ...; p = p.saturating_add(1) }`：
-               p 涨到 65535 之后 saturating_add 就停住了，条件仍成立 → 死循环。 */
-            loop {
-                if p > end {
-                    break;
-                }
-                if let Ok(l) = TcpListener::bind((bind_host, p)) {
-                    got = Some(l);
-                    break;
-                }
-                if p == end {
-                    break;
-                }
-                p += 1;
-            }
-            match got {
-                Some(l) => l,
-                None => {
-                    return Err(format!(
-                        "端口 {}–{} 都被占用，分享服务没起来。请在设置里换一个端口。",
-                        want, end
-                    ))
-                }
-            }
-        }
-    };
+    let _ = fallback;
+    let info = crate::gateway::ensure(bind_host, want)?;
+    let port = info.get("port").and_then(Value::as_u64).unwrap_or(0) as u16;
 
-    let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
-
-    if listener.set_nonblocking(true).is_err() {
-        return Err("无法把监听器设为非阻塞，分享服务未启动".to_string());
-    }
-
-    let flag = Arc::new(AtomicBool::new(false));
     {
         let st = state();
         *st.host.lock().unwrap_or_else(|e| e.into_inner()) = bind_host.to_string();
         *st.root.lock().unwrap_or_else(|e| e.into_inner()) = root_path.clone();
         st.port.store(port as u64, Ordering::SeqCst);
         st.running.store(true, Ordering::SeqCst);
-        *st.stop.lock().unwrap_or_else(|e| e.into_inner()) = Some(flag.clone());
     }
-
-    let f = flag.clone();
-    thread::Builder::new()
-        .name("wpa-share".to_string())
-        .spawn(move || {
-            // listener 归本线程所有：循环一退出就 drop，端口立刻还回去。
-            while !f.load(Ordering::SeqCst) {
-                match listener.accept() {
-                    Ok((stream, addr)) => {
-                        let peer_ip = addr.ip().to_string();
-                        let _ = thread::Builder::new()
-                            .name("wpa-share-conn".to_string())
-                            .spawn(move || serve(stream, peer_ip));
-                    }
-                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(ACCEPT_POLL);
-                    }
-                    Err(_) => thread::sleep(ACCEPT_POLL),
-                }
-            }
-            drop(listener);
-            mark_stopped();
-        })
-        .map_err(|e| format!("启动分享线程失败：{}", e))?;
 
     Ok(json!({
         "running": true,
@@ -183,20 +117,19 @@ pub fn start(host: &str, want_port: u16, root: &str, fallback: bool) -> Result<V
         "port": port,
         "ip": local_ip(),
         "root": root_path.display().to_string(),
+        "reused": info.get("reused").cloned().unwrap_or(json!(false)),
+        "shared": crate::mock::is_running(),
     }))
 }
 
+pub fn is_running() -> bool {
+    state().running.load(Ordering::SeqCst)
+}
+
 pub fn stop() -> Value {
-    let st = state();
-    let flag = st.stop.lock().unwrap_or_else(|e| e.into_inner()).take();
-    if let Some(f) = flag {
-        f.store(true, Ordering::SeqCst);
-        let deadline = Instant::now() + Duration::from_millis(800);
-        while st.running.load(Ordering::SeqCst) && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(10));
-        }
-    }
+    /* 只关自己的开关；监听是共用的，得等 mock 也停了才还端口。 */
     mark_stopped();
+    crate::gateway::release_if_idle();
     json!({ "ok": true })
 }
 
@@ -212,6 +145,9 @@ pub fn status() -> Value {
     json!({
         "running": st.running.load(Ordering::SeqCst),
         "host": st.host.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+        /* 监听是共用的：listenHost 是端口真正的暴露面，host 是分享自己的意图。 */
+        "listenHost": crate::gateway::host(),
+        "shared": crate::mock::is_running(),
         "port": st.port.load(Ordering::SeqCst),
         "ip": local_ip(),
         "root": root.display().to_string(),
@@ -220,14 +156,6 @@ pub fn status() -> Value {
 }
 
 /* ===================== 请求模型 ===================== */
-
-struct Req {
-    method: String,
-    path: String,
-    query: Vec<(String, String)>,
-    headers: Vec<(String, String)>,
-    body: Vec<u8>,
-}
 
 fn hget(h: &[(String, String)], k: &str) -> String {
     h.iter()
@@ -245,14 +173,10 @@ fn qget(q: &[(String, String)], k: &str) -> String {
 
 /* ===================== 连接处理 ===================== */
 
-fn serve(mut stream: TcpStream, peer_ip: String) {
+/// 请求由 gateway 读好再交过来（一个监听、两条路由，请求只能读一次）。
+pub fn handle(mut stream: TcpStream, req: Req, peer_ip: String) {
     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
-
-    let req = match read_http(&stream) {
-        Some(r) => r,
-        None => return,
-    };
 
     if req.method == "OPTIONS" {
         send(&mut stream, 204, b"", &[]);
@@ -569,129 +493,7 @@ fn read_state_seq(sdir: &Path) -> u64 {
         .unwrap_or(0)
 }
 
-/* ===================== HTTP 读写 ===================== */
-
-fn read_http(stream: &TcpStream) -> Option<Req> {
-    let rs = stream.try_clone().ok()?;
-    let mut reader = BufReader::new(rs);
-
-    let mut line = String::new();
-    if reader.read_line(&mut line).ok()? == 0 {
-        return None;
-    }
-    let mut it = line.split_whitespace();
-    let method = it.next()?.to_uppercase();
-    let target = it.next()?.to_string();
-
-    let mut headers: Vec<(String, String)> = Vec::new();
-    let mut used = line.len();
-    loop {
-        let mut h = String::new();
-        if reader.read_line(&mut h).ok()? == 0 {
-            break;
-        }
-        used += h.len();
-        if used > MAX_HEAD_BYTES {
-            return None;
-        }
-        let t = h.trim_end_matches(&['\r', '\n'][..]);
-        if t.is_empty() {
-            break;
-        }
-        if let Some(ci) = t.find(':') {
-            headers.push((t[..ci].trim().to_string(), t[ci + 1..].trim().to_string()));
-        }
-    }
-
-    let (raw_path, raw_query) = match target.find('?') {
-        Some(i) => (target[..i].to_string(), target[i + 1..].to_string()),
-        None => (target.clone(), String::new()),
-    };
-    let mut path = raw_path;
-    if let Some(rest) = path
-        .strip_prefix("http://")
-        .or_else(|| path.strip_prefix("https://"))
-    {
-        path = match rest.find('/') {
-            Some(i) => rest[i..].to_string(),
-            None => "/".to_string(),
-        };
-    }
-    let path = percent_decode(&path);
-    let path = if path.len() > 1 {
-        path.trim_end_matches('/').to_string()
-    } else {
-        path
-    };
-    let path = if path.is_empty() { "/".to_string() } else { path };
-
-    let len = headers
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
-        .and_then(|(_, v)| v.trim().parse::<usize>().ok())
-        .unwrap_or(0);
-
-    let mut body: Vec<u8> = Vec::new();
-    if len > 0 {
-        if len > MAX_BODY_BYTES {
-            return None;
-        }
-        let mut buf = vec![0u8; len];
-        if reader.read_exact(&mut buf).is_err() {
-            return None;
-        }
-        body = buf;
-    }
-
-    Some(Req {
-        method,
-        path,
-        query: parse_query(&raw_query),
-        headers,
-        body,
-    })
-}
-
-fn parse_query(s: &str) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    for part in s.split('&') {
-        if part.is_empty() {
-            continue;
-        }
-        let (k, v) = match part.find('=') {
-            Some(i) => (&part[..i], &part[i + 1..]),
-            None => (part, ""),
-        };
-        out.push((percent_decode(k), percent_decode(v)));
-    }
-    out
-}
-
-fn percent_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() {
-            let hex = std::str::from_utf8(&b[i + 1..i + 3]).ok();
-            if let Some(h) = hex {
-                if let Ok(v) = u8::from_str_radix(h, 16) {
-                    out.push(v);
-                    i += 3;
-                    continue;
-                }
-            }
-        }
-        if b[i] == b'+' {
-            out.push(b' ');
-            i += 1;
-            continue;
-        }
-        out.push(b[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).to_string()
-}
+/* ===================== HTTP 写 ===================== */
 
 /// 写响应头，末尾补空行。
 /// mock.rs 里为这个坑写过一大段注释：`join("\r\n")` 只在行间插 CRLF，凑不出 head 与
