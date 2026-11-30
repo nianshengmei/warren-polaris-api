@@ -70,7 +70,7 @@
 .pa-root .top-act.is-on:hover{color:var(--mock,#a371f7);background:rgba(163,113,247,.26);border-color:var(--mock,#a371f7)}
 /* 点「◎ MOCK」当下冒出的一句话：1.5s 自己淡出。
    pointer-events:none —— 只做提示，不接点击，也不抢焦点，用户正在敲的输入不受影响。 */
-.pa-mock-tip{position:fixed;z-index:120;pointer-events:none;max-width:280px;padding:7px 10px;border-radius:6px;font-size:11px;line-height:1.55;letter-spacing:.01em;color:var(--ink,#d8dae2);background:var(--surface-2,#252830);border:1px solid rgba(163,113,247,.55);box-shadow:0 14px 30px -14px rgba(0,0,0,.85);opacity:0;transform:translateY(-4px);transition:opacity .16s ease,transform .16s ease}
+.pa-mock-tip{position:fixed;z-index:120;pointer-events:none;max-width:340px;padding:7px 10px;border-radius:6px;font-size:11px;line-height:1.55;letter-spacing:.01em;color:var(--ink,#d8dae2);background:var(--surface-2,#252830);border:1px solid rgba(163,113,247,.55);box-shadow:0 14px 30px -14px rgba(0,0,0,.85);opacity:0;transform:translateY(-4px);transition:opacity .16s ease,transform .16s ease}
 .pa-mock-tip.show{opacity:1;transform:translateY(0)}
 .pa-root .hint{font-size:10.5px;color:var(--dimmer);letter-spacing:.04em;display:flex;gap:14px}
 .pa-root .hint kbd{font-family:var(--mono);background:var(--surface-2);border:1px solid var(--line);border-radius:4px;padding:1px 6px;color:var(--dim);font-size:10px}
