@@ -65,3 +65,10 @@ jobs:
       - name: HTTP 线格式（真二进制）
         shell: bash
         run: node tools/mock-wire.test.mjs
+
+      # 同一类问题在 share 上再兜一次：token 门禁、shareId 路径穿越、GET /commit
+      # 被 POST 分支的 405 吃掉、inbox 往返 —— 这些在 Node 等价实现上都是「天然正确」，
+      # 只有打真二进制才看得见。
+      - name: 分享服务线格式与门禁（真二进制）
+        shell: bash
+        run: node tools/share-wire.test.mjs

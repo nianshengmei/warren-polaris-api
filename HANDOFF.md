@@ -27,24 +27,35 @@
 - 踩坑：mock 浮层首次进入 420 ms 后会自动弹教程（`maybeShowHelpOnce`），
   e2e 里要「先断言它会弹，再关掉」，否则遮罩吃掉后续点击。
 
-### 1.2.0 局域网分享：设计已定，未动代码
+### 1.2.0 局域网分享：P1 已发版，P2 未做
 
 完整设计在 **`docs/design-lan-share.md`**（唯一入口，先读它）。三条已定决策：IP/端口都可改、
 成员名单用 userId + RSA-2048 互验、全部走 HTTP。
 
-**两条硬约束（不看会走弯路）**：
-1. **签名必须在 UI 层用 WebCrypto，不能在 Rust 做**。本机没有 cargo，任何新 Rust 依赖都会改
-   `Cargo.lock`，CI 的 `--locked` 直接全红（v0.9.0 首跑就是这么挂的）。实测 `verify-ui/_probe-crypto.mjs`：
-   file:// 下 `isSecureContext=true`，RSA-2048 生成 279ms / 签名 3ms / 验签 <1ms，够用且零依赖。
-2. **出站请求不能走 UI 的 `fetch`**：宿主若是 https origin 会被 mixed content 拦，file:// 会撞 CORS。
-   一律走 Rust 的 `reqwest`（已有依赖），UI 只算签名、验签名。
+**已落地（P1）**：身份（`ui/lan-identity.js`）、签名协议（`ui/lan-sign.js`）、
+哑管道服务端（`backend/src/share.rs`）、共享面板（`ui/lan-page.js`）、
+开发期等价服务（`dev/share-svc.mjs`）。
+**未落地（P2）**：版本快照列表、租约锁、`/commit` 真正应用改动、副本状态条、差异视图。
+现在收到提交会落 inbox 并回 **501 E_NOT_IMPLEMENTED**——这是有意的，不假装成功。
 
-Rust 的定位是**哑管道**（监听 / token 门禁 / 返回静态制品 / 写请求落 `inbox/`），
-UI 是**唯一权威层**（验 RSA、维护锁表、分配 seq、写快照）。所以 `/commit`、`/lock`、`/members`
-全是异步：`202 {commitId}` + 轮询 `GET /commit/<id>`——这样不需要任何 Rust↔UI 的同步等待原语，
-`mock.rs` 那套线程模型原样能抄。
+**三条硬约束（不看会走弯路）**：
+1. **Rust 里零密码学**。本机没有 cargo，手写 SHA-256 无法验证，算错的表现是
+   「全员配对成功但所有请求被拒」。门禁用一次性 256 位随机 token（封在口令容器里），
+   Rust 只做 `==`。所有签名在 UI 用 WebCrypto（实测 RSA-2048 生成 212ms、签名 2ms）。
+2. **出站请求走 sidecar 的 `http/request`**，不能用 UI 的 `fetch('http://…')`：
+   宿主若是 https origin 会被 mixed content 拦，file:// 会撞 CORS。
+3. **`ui/lan-page.js` 必须排在 `app.js` 之前**。app.js 在 `await DBX.ready` 之后的
+   微任务里就检查 `window.POLARIS_LANPAGE` 并绑顶栏按钮，晚一个 script 标签就绑不上，
+   表现为「按钮点不动、面板永远打不开」。verify.mjs 有断言钉着。
 
-分期 P1 只读跑通 → P2 版本+锁 → P3 长轮询+冲突 → P4 踢人+tombstone。**每期都要能单独装。**
+**Rust 侧写法**：照抄 `mock.rs`（TcpListener + 每连接一线程 + `read_request` / `write_head`），
+唯一新增是 `read_http` 会读 body（mock 不需要）。`write_head` 末尾必须 `\r\n\r\n`
+——1.1.4 就是因为少了这个空行，所有 mock 响应在严格客户端上都报错。
+
+**测试**：`node tools/all.mjs` = 22 个文件；`tools/verify.mjs` = 97 项；
+`verify-ui/check-lan.mjs` = 31 项（**需要先起 dev-server**：
+`PORT=8899 WORKDIR=<…>/dev-workspace node dev/dev-server.mjs`，它会注入 mock-host，
+让 invoke 落到真实文件系统和真实网络）。
 
 ---
 

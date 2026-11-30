@@ -29,6 +29,7 @@ const files = [
   'tools/json-hl.test.mjs',
   'tools/lan-identity.test.mjs',
   'tools/lan-sign.test.mjs',
+  'tools/share-wire.test.mjs',
 ];
 
 let failed = 0;
