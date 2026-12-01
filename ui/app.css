@@ -543,6 +543,9 @@
 .pa-root .modal label{display:block;font-size:10.5px;letter-spacing:.16em;text-transform:uppercase;color:var(--dimmer);margin-bottom:6px}
 .pa-root .modal input,.pa-root .modal select{width:100%;background:var(--surface-2);border:1px solid var(--line-2);border-radius:var(--r);padding:9px 12px;font-size:13px;color:var(--ink)}
 .pa-root .modal input:focus,.pa-root .modal select:focus{border-color:var(--brand)}
+/* 多行输入（例如粘一整段身份文件）：等宽、能拖高，Enter 留在框里换行 */
+.pa-root .modal textarea{width:100%;min-height:132px;max-height:46vh;resize:vertical;box-sizing:border-box;background:var(--surface-2);border:1px solid var(--line-2);border-radius:var(--r);padding:9px 12px;font:12px/1.6 var(--mono);color:var(--ink)}
+.pa-root .modal textarea:focus{border-color:var(--brand);outline:none}
 .pa-root .modal .acts{display:flex;align-items:center;gap:8px;padding:12px 18px 16px;border-top:1px solid var(--line);margin-top:6px}
 .pa-root .curl-ta{width:100%;min-height:150px;resize:vertical;background:var(--surface-2);border:1px solid var(--line-2);border-radius:var(--r);padding:11px 13px;font-size:12px;line-height:1.6;color:var(--ink);white-space:pre-wrap;word-break:break-word}
 .pa-root .env-tabs{display:flex;gap:5px;flex-wrap:wrap;padding:0 18px 12px}

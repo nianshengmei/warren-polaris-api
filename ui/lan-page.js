@@ -633,7 +633,11 @@
 
   async function doReject(id) {
     if (!S.share) return;
-    var why = window.prompt('拒绝理由（只留在你的消息中心，对方看不到）', '');
+    var why = await askText('拒绝这份投稿', {
+      label: '理由（只留在你的消息中心，对方看不到；可以留空）',
+      placeholder: '比如：这段跟我本地已经改过了',
+      okText: '拒绝'
+    });
     if (why === null) return;
     try {
       var dec = CO.msgDecide(S.messages, id, 'rejected', Date.now(), why);
@@ -671,8 +675,9 @@
   /** 强制下发：把当前 A 打成一个新版本，成员下次同步时无条件覆盖本地。 */
   async function doForcePush() {
     if (!S.share) return;
-    if (!window.confirm('用当前文件覆盖所有成员的副本？\n\n他们本地的改动会在覆盖前备份到各自文件夹的 历史/ 下，' +
-      '不会凭空消失，但不会再出现在正文里。')) return;
+    var sure = await askYes('用当前文件覆盖所有成员的副本？\n\n他们本地的改动会在覆盖前备份到各自文件夹的 历史/ 下，' +
+      '不会凭空消失，但不会再出现在正文里。', { title: '强制下发', okText: '覆盖下发' });
+    if (!sure) return;
     busy(true);
     try {
       var text = await readText(S.share.path);
@@ -835,6 +840,27 @@
     paint();
   }
 
+  /* 这个面板跑在 sandbox="allow-scripts" 的 iframe 里，window.prompt /
+     window.confirm 是被静默禁用的（点了没反应、也不报错）—— 解锁按钮曾经
+     就是这样"点了不动"的。所以凡是要用户输入的地方一律走 PD 的 DOM 模态框，
+     这里把它包成 Promise，让下面的 async 流程能直接 await。 */
+  function askText(title, opts) {
+    return new Promise(function (res) {
+      PD.ask(title, opts || {}, function (v) { res(v); });
+    });
+  }
+
+  function askPass(title, opts) {
+    var o = Object.assign({}, opts || {}, { type: 'password' });
+    return askText(title, o);
+  }
+
+  function askYes(title, opts) {
+    return new Promise(function (res) {
+      PD.confirm(title, opts || {}, function (ok) { res(!!ok); });
+    });
+  }
+
   /* ===================== 身份流程 ===================== */
 
   function identityPath() { return joinPath(S.home, '.wpa-share/identity.json'); }
@@ -867,15 +893,20 @@
   }
 
   async function doUnlock() {
-    var pass = window.prompt('输入本机口令解锁身份');
+    var mine = (S.me && S.me.name) ? S.me.name : '本机身份';
+    var pass = await askPass('解锁「' + mine + '」', {
+      label: '本机口令',
+      placeholder: '创建身份时设的那句；只在内存里用，不落盘',
+      okText: '解锁'
+    });
     if (!pass) return;
     busy(true);
     try {
       var r = await ID.unlock(S.me, pass);
       S.key = r.privateKey;
-      say('ok', '已解锁');
+      say('ok', '已解锁。这次打开期间不用再输口令，关掉就重新锁上。');
     } catch (e) {
-      say('err', e && /E_BAD_PASS/.test(String(e.message)) ? '口令不对' : errText(e));
+      say('err', e && /E_BAD_PASS/.test(String(e.message)) ? '口令不对，再试一次' : errText(e));
     } finally { busy(false); }
   }
 
@@ -888,20 +919,24 @@
   }
 
   async function doImport() {
-    var text = window.prompt('把导出的身份文件内容粘进来');
-    if (!text) return;
+    var text = await askText('导入身份文件', {
+      label: '把之前「导出身份」得到的内容整段粘进来',
+      placeholder: '一段 JSON，以 { 开头',
+      multiline: true, rows: 8, okText: '导入'
+    });
+    if (text == null) return;
     try {
       var info = ID.parse(text);
       S.me = info;
       S.key = null;
       await writeJson(identityPath(), info);
-      say('info', '身份已导入，请到「我的身份」里输口令解锁');
+      say('info', '身份已导入，点上面的「解锁」输一次口令就能用');
     } catch (e) { say('err', '这不像是有效的身份文件：' + errText(e)); }
   }
 
   async function doRename() {
-    var n = window.prompt('新的昵称', S.me.name);
-    if (!n) return;
+    var n = await askText('改昵称', { label: '新的昵称', value: S.me.name, okText: '保存' });
+    if (n == null) return;
     try {
       S.me = ID.rename(S.me, n);
       await writeJson(identityPath(), S.me);
@@ -910,9 +945,9 @@
   }
 
   async function doChangePass() {
-    var oldP = window.prompt('当前口令');
+    var oldP = await askPass('改口令', { label: '当前口令', okText: '下一步' });
     if (!oldP) return;
-    var newP = window.prompt('新口令（至少 6 位）');
+    var newP = await askPass('改口令', { label: '新口令（至少 6 位）', okText: '保存' });
     if (!newP) return;
     try {
       var next = await ID.changePass(S.me, oldP, newP);
@@ -1118,7 +1153,11 @@
     if (!S.me) { say('err', '先建身份'); return; }
     var s = (S.near.shares || [])[i];
     if (!s) return;
-    var pass = window.prompt('输入对方给你的口令');
+    var pass = await askPass('输入分享口令', {
+      label: '对方把口令单独告诉你的那一串',
+      placeholder: '不在分享码里，得他口述或发给你',
+      okText: '连接'
+    });
     if (!pass) return;
     busy(true);
     clearMsg();
@@ -1302,8 +1341,9 @@
 
       /* 普通拉取：本地改过就问一句，别把人家写的东西冲掉。 */
       if (diff) {
-        var keep = window.confirm('本地这份和对方的不一样。\n\n' +
-          '确定 = 覆盖本地（丢掉你的改动，先备份到 历史/）\n取消 = 保留本地（先不动）');
+        var keep = await askYes('本地这份和对方的不一样。\n\n' +
+          '确定 = 覆盖本地（丢掉你的改动，先备份到 历史/）\n取消 = 保留本地（先不动）',
+          { title: '拉取最新', okText: '覆盖本地' });
         if (!keep) { say('info', '已保留本地版本，没有覆盖。改完点「提交改动」。'); return; }
         var hist2 = joinPath(c.dir || dirname(c.path), '历史');
         try { await writeText(joinPath(hist2, CO.fileStamp(Date.now()) + '.http'), local); } catch (e) { }
@@ -1452,7 +1492,10 @@
     if (!S.share || S.share.shareId !== sid) return null;
     /* 口令不落盘：重启后第一次要审投稿时问一次，存在内存里，关窗即失效。 */
     if (!S.share.pass) {
-      var typed = window.prompt('重新输入这个分享的口令（重启后需要一次，只留在内存里）');
+      var typed = await askPass('重新输入这个分享的口令', {
+        label: '重启后要问一次，只留在内存里',
+        okText: '继续'
+      });
       if (!typed) return null;
       S.share.pass = typed;
     }

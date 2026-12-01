@@ -9,7 +9,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const VERSION = '1.2.3';
+const VERSION = '1.2.4';
 let pass = 0;
 function ok(name, fn) { fn(); pass++; console.log('  ok  ' + name); }
 function read(p) { return fs.readFileSync(path.join(root, p), 'utf8'); }
@@ -191,6 +191,21 @@ ok('输入法保护：合成中的 Enter 不当作确认', () => {
     const s = read(f);
     assert(/isComposing\s*\|\|/.test(s) || /e\.isComposing/.test(s), f + ' 缺少 isComposing 判断');
   });
+});
+
+/* 宿主 iframe 是 sandbox="allow-scripts"（无 allow-modals），原生弹窗一律静默失效：
+ * 曾经「解锁」按钮点了毫无反应，就是这个原因。所有要用户输入的入口必须走 PD。 */
+ok('模态输入只走 PD：ui 里不许出现原生 prompt/confirm/alert', () => {
+  const files = fs.readdirSync(path.join(root, 'ui')).filter(f => f.endsWith('.js') && f !== 'dialogs.js');
+  files.forEach((f) => {
+    const s = read('ui/' + f);
+    const hit = s.match(/\bwindow\.(prompt|confirm|alert)\s*\(|\bprompt\s*\(\s*['"]/);
+    assert(!hit, 'ui/' + f + ' 里还有原生弹窗：' + (hit && hit[0]));
+  });
+  const dl = read('ui/dialogs.js');
+  assert(/'password'/.test(dl), 'ask 要支持密码框（口令不能明文显示）');
+  assert(/TEXTAREA/.test(dl), '多行输入时 Enter 必须留在框里换行');
+  assert(/function \(\) \{ cb\(null\); \}/.test(dl), '取消要回调 null，否则 await 的流程会挂住');
 });
 
 ok('侧边栏样式：重命名按钮与拖拽态', () => {

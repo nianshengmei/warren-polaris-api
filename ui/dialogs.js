@@ -5,8 +5,9 @@
  * 按钮会毫无反应。本模块用 DOM 模态框（复用 index.html 的 #modalBg
  * 与 app.css 的 .modal 样式）提供：
  *
- *   PD.ask(title, {value, placeholder, okText}, cb)  cb(text|null)
- *   PD.confirm(title, {okText}, cb)                  cb(true|false)
+ *   PD.ask(title, {value, placeholder, label, okText, type, multiline, rows}, cb)
+ *        cb(text|null)   取消/点背景/Esc 一律回调 null
+ *   PD.confirm(title, {title, sub, okText}, cb)      cb(true|false)
  *
  * 必须在 app.js 之前加载；只在被调用时才碰 DOM。
  */
@@ -48,7 +49,8 @@
     bg.onclick = function (e) { if (e.target === bg) { close(); if (onCancel) onCancel(); } };
     m.addEventListener('keydown', function (e) {
       if (e.isComposing || e.keyCode === 229) return;   // 输入法选词中的 Enter 不算确认
-      if (e.key === 'Enter' && e.target.tagName !== 'BUTTON') ok();
+      /* 多行框里 Enter 是换行，不能当成确认（导身份文件那种整段 JSON 就要多行） */
+      if (e.key === 'Enter' && e.target.tagName !== 'BUTTON' && e.target.tagName !== 'TEXTAREA') ok();
       if (e.key === 'Escape') { close(); if (onCancel) onCancel(); }
     });
     return m;
@@ -58,16 +60,24 @@
   function ask(title, opts, cb) {
     if (typeof opts === 'function') { cb = opts; opts = {}; }
     opts = opts || {};
+    var multi = !!opts.multiline;
+    var type = opts.type === 'password' ? 'password' : 'text';
+    var ph = opts.placeholder ? ' placeholder="' + esc(opts.placeholder) + '"' : '';
     var html =
       '<div class="field"><label>' + esc(opts.label || title) + '</label>' +
-      '<input type="text" value="' + esc(opts.value == null ? '' : opts.value) + '"' +
-      (opts.placeholder ? ' placeholder="' + esc(opts.placeholder) + '"' : '') +
-      ' spellcheck="false" /></div>';
+      (multi
+        ? '<textarea rows="' + (Number(opts.rows) || 6) + '"' + ph + ' spellcheck="false"></textarea>'
+        : '<input type="' + type + '"' + ph + ' spellcheck="false" autocomplete="off" />') +
+      '</div>';
     var m = openModal(title, opts.sub, html, opts.okText, function (close) {
-      var v = m.querySelector('input').value;
+      var el = m.querySelector('textarea,input');
+      var v = el ? el.value : '';
       close(); cb(v);
-    });
-    var input = m.querySelector('input');
+    }, function () { cb(null); });
+    var input = m.querySelector('textarea,input');
+    if (!input) return;
+    /* 口令框不回填旧值：value 只用于普通文本，密码场景连 DOM 里都不留 */
+    if (opts.value != null && type !== 'password') input.value = String(opts.value);
     input.focus(); if (input.select) input.select();
   }
 
@@ -75,7 +85,9 @@
   function confirm(title, opts, cb) {
     if (typeof opts === 'function') { cb = opts; opts = {}; }
     opts = opts || {};
-    var html = '<div class="field"><label style="white-space:normal;line-height:1.6">' + esc(title) + '</label></div>';
+    /* pre-line：调用方常写 \n 分条说明（例如「确定=覆盖 / 取消=保留」），要真的换行 */
+    var html = '<div class="field"><label style="white-space:pre-line;line-height:1.6">' +
+      esc(title) + '</label></div>';
     openModal(opts.title || '请确认', opts.sub, html, opts.okText || '确定', function (close) {
       close(); cb(true);
     }, function () { cb(false); });
