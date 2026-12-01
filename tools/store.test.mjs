@@ -154,7 +154,8 @@ async function main() {
 
   await ok('写回不洗掉 # @tag：空串等于「没给」，显式给才改', async () => {
     const p = path.join(dir, 'tagged.http');
-    fs.writeFileSync(p, '### 有标签\n# @tag 订单服务\nGET https://x/1\n\n### 没标签\nGET https://x/2\n', 'utf8');
+    /* 第二段用一行裸 @tag 显式结束作用域 —— 标签是集合级的，不清会一直管到文件尾 */
+    fs.writeFileSync(p, '### 有标签\n# @tag 订单服务\nGET https://x/1\n\n# @tag\n### 没标签\nGET https://x/2\n', 'utf8');
     const doc = H.parseHttpFile(fs.readFileSync(p, 'utf8'), { fileName: 'tagged.http' });
     /* 从 cURL 导入的 tab 天生没有 tag，存回一条带 tag 的段时不能把它抹掉 */
     await store.writeRequest(p, { line: doc.requests[0].line, method: 'GET', url: 'https://x/1?p=2', tag: '' });

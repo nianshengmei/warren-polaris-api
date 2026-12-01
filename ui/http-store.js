@@ -84,6 +84,19 @@
 
   function isDelimiter(line) { return /^#{3,}/.test(String(line).trim()); }
 
+  /* 文件头（第一个 ### 之前）声明的集合 tag。第一个段落继承的就是它，
+   * 改完第一段写回时据此判断「要不要再写一行 @tag」。 */
+  function headerTag(text, H) {
+    var lines = String(text || '').split(/\r?\n/);
+    for (var i = 0; i < lines.length; i++) {
+      var s = lines[i].trim();
+      if (isDelimiter(s)) break;
+      var m = /^#\s*@tag(?:\s+(.*))?$/i.exec(s);
+      if (m) return H.tagValue(m[1] || '');
+    }
+    return '';
+  }
+
   /* 把 text 切成「段」：每段从一条 ### 开始，到下一段 ### 之前。
    * 第一个 ### 之前的内容（文件头注释 + @变量）算 preamble，不属于任何段。 */
   function segments(text) {
@@ -148,26 +161,32 @@
     return geo.segs[best].end >= line ? best : -1;
   }
 
-  /* 用新段替换旧段，保留该段末尾原有的空行数量，其余行原样保留。
-   * seg 既可以是段下标，也可以是 {start,end}（单请求、无 ### 的文件没有段可数）。 */
+  /* 用新段替换旧段，保留该段末尾原有的空行与注释，其余行原样保留。
+   * seg 既可以是段下标，也可以是 {start,end}（单请求、无 ### 的文件没有段可数）。
+   *
+   * 段尾的空行和注释不算请求本体 —— 它们是「段之间的过渡区」：手写的分节说明、
+   * 以及 `# @tag`（集合作用域结束）都在这里。跟着重建会把它们抹掉，
+   * 结果就是后面一段莫名被染上前面集合的颜色。 */
   function replaceSegment(text, seg, blockLines) {
     var g = segments(text);
     if (typeof seg === 'number') seg = g.segs[seg];
     if (!seg) return null;
 
     var oldBlock = g.lines.slice(seg.start, seg.end + 1);
-    var trailing = 0;
-    for (var i = oldBlock.length - 1; i >= 0; i--) {
-      if (oldBlock[i].trim() === '') trailing++; else break;
+    var tailFrom = oldBlock.length;
+    while (tailFrom > 1) {
+      var s = String(oldBlock[tailFrom - 1] || '').trim();
+      if (s !== '' && !/^(#|\/\/)/.test(s)) break;
+      tailFrom--;
     }
+    var keptTail = oldBlock.slice(tailFrom);
 
     var fresh = blockLines.slice();
     while (fresh.length && fresh[fresh.length - 1].trim() === '') fresh.pop();
-    for (var t = 0; t < trailing; t++) fresh.push('');
 
     var head = g.lines.slice(0, seg.start);
     var tail = g.lines.slice(seg.end + 1);
-    return head.concat(fresh, tail).join(g.eol);
+    return head.concat(fresh, keptTail, tail).join(g.eol);
   }
 
   /* 整段搬移（S2.5d 拖拽排序）：把 fromLine 所在段整块搬到 beforeLine 所在段之前。
@@ -413,7 +432,14 @@
           interfaceId: o.interfaceId || target.interfaceId || req.interfaceId || null
         };
 
-        var block = H.serializeRequest(merged, { eol: cur.eol });
+        /* 集合级 tag 只在组头写一次。这一段已经处在同名作用域里（前一段就是同一个
+         * collection，或者文件开头就声明了它）时不再重复写行 —— 否则每保存一次，
+         * 段里就多长出一行标签，几十条请求的文件很快变成标签墙。 */
+        var ownTag = merged.tag ? H.tagValue(merged.tag) : '';
+        var ctxTag = reqIndex > 0
+          ? H.tagValue(cur.parsed.requests[reqIndex - 1].tag || '')
+          : headerTag(cur.text, H);
+        var block = H.serializeRequest(merged, { eol: cur.eol, skipTag: !!ownTag && ownTag === ctxTag });
         var next = replaceSegment(cur.text, seg, block.split(/\r?\n/));
         if (next == null) return { ok: false, reason: 'NOT_FOUND' };
 

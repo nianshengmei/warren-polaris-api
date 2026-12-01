@@ -671,6 +671,12 @@ body{background:var(--bg);color:var(--ink);font-family:var(--mono)}
 /* 侧栏里更小一档，给方法块让位 */
 .pa-root .req-item .tagchip{height:15px;font-size:9.5px;padding:0 6px;max-width:92px;opacity:.92}
 .pa-root .req-item.active .tagchip{opacity:1}
+/* 集合分段头：多来源文件里标签挂在段首，段内请求不再重复色块。
+ * 标签 → 一条淡横线 → 本段条数，横线把长度撑满，视觉上是一条分界而不是一个孤立徽标。 */
+.pa-root .tg-head{display:flex;align-items:center;gap:7px;padding:7px 10px 3px 8px}
+.pa-root .tg-head .tagchip{max-width:160px}
+.pa-root .tg-head .tg-line{flex:1;height:1px;background:var(--line);opacity:.75;min-width:6px}
+.pa-root .tg-head .tg-n{flex:none;font-size:9.5px;color:var(--dimmer);font-family:var(--mono);font-variant-numeric:tabular-nums}
 /* 请求条上的当前来源：贴在 URL 输入框右端（url-wrap 本身是 position:relative） */
 .pa-root .url-wrap .tagchip{position:absolute;right:8px;top:18px;transform:translateY(-50%);max-width:170px;pointer-events:none}
 .pa-root .url-wrap.has-tag .url-input{padding-right:186px}

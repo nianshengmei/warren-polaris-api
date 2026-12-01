@@ -241,9 +241,13 @@
   };
 
   /* ---- 来源标签（wpa 扩展，仍然是普通 # 注释）----
-   *   # @tag 用户中心     这条请求来自哪个 collection / 分组
+   *   # @tag 用户中心    从这里往下都属于「用户中心」这个 collection
    *
-   * 用途只有一个：一个 .http 里装多个来源时能一眼分开（导入多个 Postman 集合最常见）。
+   * 作用域是**集合级**，不是请求级：一行 @tag 管到下一条 @tag 为止，
+   * 中间所有 ### 段落都继承它。这样一个 Postman 备份里的 N 个集合，
+   * 落成文件就是 N 个分界头，而不是每条请求头顶都顶一行同样的标签。
+   * 写 `# @tag`（不带名字）表示作用域到此结束，后面的请求不属于任何集合。
+   *
    * 名字整行取（允许中文和空格），限长 60；颜色不落盘，由 UI 按名字派生 ——
    * 同一个 tag 在任何机器、任何人打开都是同一个颜色，不需要同步调色板。 */
   var TAG_LINE_RE = /^#\s*@tag(?:\s+(.*))?$/i;
@@ -335,7 +339,8 @@
     var scriptKind = null;
     var pendingName = null;
     var pendingTitle = null;   /* ### 后的标题：@name 只用来做引用键，展示仍用标题 */
-    var pendingTag = null;
+    /* 当前生效的来源标签。见到 # @tag 就换，后面的段落自动继承 —— 集合级作用域 */
+    var activeTag = '';
     var seq = 0;
 
     function finish() {
@@ -437,7 +442,7 @@
         interfaceIdLine: pendingInterfaceIdLine || undefined,
         name: pendingName || '',
         title: pendingTitle || '',
-        tag: pendingTag || '',
+        tag: activeTag,
         method: method,
         isWs: isWs,
         url: trimRight(line.url),
@@ -467,7 +472,7 @@
       }
       pendingName = null;
       pendingTitle = null;
-      pendingTag = null;
+      /* activeTag 不在这里清：它是集合级作用域，要跨 ### 段延续 */
       pendingInterfaceId = null;
       pendingInterfaceIdLine = 0;
       phase = 'headers';
@@ -622,17 +627,14 @@
 
       /* --- 来源标签 # @tag ---
        * 位置同 @name：需要写在「纯注释」判定之前，否则会被当普通注释吞掉。
-       * 写在 ### 之后（请求行之前）是最常见的写法，此时 cur 还没建，走 pending。 */
+       * 集合级作用域 —— 从现在起生效，一直管到下一条 @tag。不带名字 = 作用域结束。
+       *
+       * 只影响**还没开始的请求**，绝不回溯改当前段：写在两条 ### 之间（上一条的
+       * body 之后、下一条的 ### 之前）是「下一段的头」，按原样改 cur 会把上一条
+       * 请求的标签改掉 —— 多集合文件里第一条会跟着最后一条变色。 */
       var tgm = TAG_LINE_RE.exec(trimmed);
       if (tgm) {
-        var tv = tagValue(tgm[1]);
-        if (!tv) {
-          warnings.push('第 ' + lineNo + ' 行的 @tag 没有写名字，已忽略');
-        } else if (cur) {
-          cur.tag = tv;
-        } else {
-          pendingTag = tv;
-        }
+        activeTag = tagValue(tgm[1]);   /* 空串即「到此为止」 */
         if (cur) cur.rawLines.push(raw);
         continue;
       }
@@ -876,7 +878,8 @@
     var notes = opts.notes !== false;
     var out = [];
     out.push(req.title ? '### ' + req.title : '###');
-    if (req.tag) out.push('# @tag ' + tagValue(req.tag));
+    /* 集合级 tag 由 serializeRequests 在组头写一次，段内不再重复 */
+    if (req.tag && !opts.skipTag) out.push('# @tag ' + tagValue(req.tag));
     if (req.interfaceId) {
       out.push('# @interface_id ' + req.interfaceId + (notes ? '  ' + ID_NOTE.interface : ''));
     }
@@ -900,6 +903,37 @@
     return out.join(eol);
   }
 
+  /* 集合分界头：等号按「中文算 2 列」补齐到约 40 列，中英混排也不会一边长一边短。
+   * 纯注释，解析时忽略；下一次写回照 tag 重建，所以不需要保存。 */
+  var BANNER_WIDTH = 40;
+  function tagBanner(name) {
+    var t = tagValue(name);
+    var w = 0;
+    for (var i = 0; i < t.length; i++) w += t.charCodeAt(i) > 0x2e80 ? 2 : 1;
+    var fill = Math.max(3, Math.floor((BANNER_WIDTH - w) / 2));
+    var bar = new Array(fill + 1).join('═');
+    return '# ' + bar + ' ' + t + ' ' + bar;
+  }
+
+  /* 按集合分组输出请求块：tag 一变就写一个分界头 + 一行 @tag，组内段落不再重复标签。
+   * opts.activeTag 是「文件里此刻已经生效的 tag」，追加时传目标文件末尾的 tag，
+   * 这样往同一个集合后面续请求不会又插一个同名分界头。 */
+  function serializeRequests(requests, opts) {
+    opts = opts || {};
+    var eol = opts.eol || '\n';
+    var out = [];
+    var active = opts.activeTag ? tagValue(opts.activeTag) : '';
+    (requests || []).forEach(function (r) {
+      var t = tagValue(r.tag || '');
+      if (t !== active) {
+        out.push(t ? (tagBanner(t) + eol + '# @tag ' + t) : '# @tag');
+        active = t;
+      }
+      out.push(serializeRequest(r, Object.assign({}, opts, { skipTag: true })));
+    });
+    return out.join(eol + eol);
+  }
+
   /* doc: { fileId, fileVars, requests }；block 之间空一行，文件末尾留一个换行。 */
   function serializeCollection(doc, opts) {
     opts = opts || {};
@@ -911,7 +945,8 @@
     var vars = doc.fileVars || {};
     Object.keys(vars).forEach(function (k) { head.push('@' + k + ' = ' + vars[k]); });
     if (head.length) parts.push(head.join(eol));
-    (doc.requests || []).forEach(function (r) { parts.push(serializeRequest(r, opts)); });
+    var body = serializeRequests(doc.requests || [], opts);
+    if (body) parts.push(body);
     return parts.join(eol + eol) + eol;
   }
 
@@ -925,6 +960,8 @@
     mpBaseName: mpBaseName,
     mpMime: mpMime,
     serializeRequest: serializeRequest,
+    serializeRequests: serializeRequests,
+    tagBanner: tagBanner,
     serializeCollection: serializeCollection,
     tagValue: tagValue,
     TAG_MAX: TAG_MAX,

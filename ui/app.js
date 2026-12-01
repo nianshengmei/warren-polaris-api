@@ -1023,13 +1023,29 @@ function renderFileGroup(g,q,stat){
     reqs.addEventListener('dragover',e=>{ if(!dragRid) return; e.preventDefault(); e.dataTransfer.dropEffect='move'; reqs.classList.add('drop-on'); });
     reqs.addEventListener('dragleave',e=>{ if(!reqs.contains(e.relatedTarget)) reqs.classList.remove('drop-on'); });
     reqs.addEventListener('drop',e=>{ if(!dragRid) return; e.preventDefault(); e.stopPropagation(); reqs.classList.remove('drop-on'); const rid=dragRid; dragRid=null; moveSaved(rid,g.id,null); });
+    /* 多来源时按集合分段：分界头挂着这一段的彩色标签，段内请求不再人人顶一个色块。
+     * 标签在文件里本来就是集合级的（一行 @tag 管到下一个 @tag），侧栏照这个结构显示。 */
+    const bands=[];
     list.forEach(r=>{
+      const t=showTag?(r.tag||''):null;
+      if(!bands.length||bands[bands.length-1].tag!==t) bands.push({tag:t,items:[]});
+      bands[bands.length-1].items.push(r);
+    });
+    bands.forEach(band=>{
+      if(band.tag){
+        const bh=el('div','tg-head');
+        bh.appendChild(tagChip(band.tag));
+        bh.appendChild(el('i','tg-line'));
+        const bn=el('span','tg-n'); bn.textContent=String(band.items.length); bh.appendChild(bn);
+        reqs.appendChild(bh);
+      }
+      band.items.forEach(r=>{
       const item=el('div','req-item'+(activeTab()&&activeTab().savedId===r.id?' active':''));
       item.innerHTML=`<span class="mb ${methodColor(r.method)}">${r.method}</span><span class="rn">${esc(r.name)}</span>`;
       const rn=el('button','rx rr','✎'); rn.title='重命名'; rn.onclick=e=>{e.stopPropagation();renameSaved(g,r);};
       const x=el('button','rx','✕'); x.title='删除'; x.onclick=e=>{e.stopPropagation();deleteSaved(g,r);};
       item.append(rn,x);
-      if(showTag&&r.tag) item.insertBefore(tagChip(r.tag),rn); item.onclick=()=> isMock?openMockAt(g.path,r):openSaved(r);
+      item.onclick=()=> isMock?openMockAt(g.path,r):openSaved(r);
       const nameEl=item.querySelector('.rn');
       if(nameEl) nameEl.ondblclick=e=>{ e.stopPropagation(); renameSaved(g,r); };
       /* 拖拽：同一文件内调顺序 = 整段搬移（S2.5d）；跨文件搬段仍不做（会丢注释，留 1.0.1） */
@@ -1048,6 +1064,7 @@ function renderFileGroup(g,q,stat){
         else moveSaved(rid,g.id,r.id);
       });
       reqs.appendChild(item);
+      });
     });
   gEl.appendChild(reqs);
   return gEl;
@@ -2596,7 +2613,7 @@ function showImportPreview(res,ctx){
       +'<span>来源 <b>'+(cur.tags?cur.tags.length:0)+'</b></span>'
       +'<span>带请求体 <b>'+(s.bodyCount||0)+'</b></span>'
       +'<span>提醒 <b>'+(s.warnings||0)+'</b></span>';
-    tagField.innerHTML='<label style="display:flex;align-items:center;gap:8px"><input id="impTagsOn" type="checkbox" '+(useTags?'checked':'')+' style="width:auto;height:auto"> 按来源打标签（写进文件是 <code># @tag 名字</code>，颜色自动配）</label>';
+    tagField.innerHTML='<label style="display:flex;align-items:center;gap:8px"><input id="impTagsOn" type="checkbox" '+(useTags?'checked':'')+' style="width:auto;height:auto"> 按集合打标签（每个集合在文件里一行 <code># @tag 名字</code>，下面的请求都算它的；颜色自动配）</label>';
     const box=el('div','imp-tags');
     if(useTags && cur.tags && cur.tags.length){
       cur.tags.forEach(t=>box.appendChild(tagChip(t)));
@@ -2672,7 +2689,10 @@ async function runImport(res,opt){
     try{ cur=await DOCS.store.read(targetPath); }
     catch(e){ setStatus('读取目标文件失败：'+((e&&e.message)||e),'err'); return; }
     const eol=cur.eol||'\n';
-    const blocks=reqs.map(r=>H.serializeRequest(r,{eol:eol})).join(eol+eol);
+    /* 目标文件末尾已经在某个集合里时，接着往下写不该又插一个同名分界头 */
+    const tail=(cur.parsed&&cur.parsed.requests&&cur.parsed.requests.length)
+      ? (cur.parsed.requests[cur.parsed.requests.length-1].tag||'') : '';
+    const blocks=H.serializeRequests(reqs,{eol:eol,activeTag:tail});
     const lines=String(cur.text||'').split(/\r?\n/);
     while(lines.length && lines[lines.length-1].trim()==='') lines.pop();
     const head=lines.length?lines.join(eol)+eol+eol:'';

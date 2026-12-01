@@ -292,18 +292,36 @@ ok('@tag 支持中文与空格，限长 60', () => {
   const long = H.parseHttpFile('### a\n# @tag ' + 'x'.repeat(100) + '\nGET https://x/1\n', {});
   assert.equal(long.requests[0].tag.length, 60);
 });
-ok('@tag 空名字给告警且不落值', () => {
-  const t = H.parseHttpFile('### a\n# @tag\nGET https://x/1\n', {});
-  assert.equal(t.requests[0].tag, '');
-  assert.ok(t.warnings.some((w) => /@tag/.test(w)));
+ok('@tag 是集合级作用域：写一次管到下一个 @tag', () => {
+  const t = H.parseHttpFile('# @tag 订单\n### a\nGET https://x/1\n### b\nGET https://x/2\n', {});
+  assert.deepEqual(t.requests.map((r) => r.tag), ['订单', '订单'], '后面的段落要继承');
 });
-ok('@tag 写在请求行之后也认', () => {
-  const t = H.parseHttpFile('### a\nGET https://x/1\n# @tag late\n\n', {});
-  assert.equal(t.requests[0].tag, 'late');
+ok('@tag 不带名字 = 作用域到此结束', () => {
+  const t = H.parseHttpFile('# @tag 订单\n### a\nGET https://x/1\n# @tag\n### b\nGET https://x/2\n', {});
+  assert.deepEqual(t.requests.map((r) => r.tag), ['订单', '']);
+});
+ok('@tag 只向下生效，不回头改上一条', () => {
+  /* 两条 ### 之间的 @tag 是「下一段的头」，不能把上一条的标签一起改掉 */
+  const t = H.parseHttpFile('### a\n# @tag 甲\nGET https://x/1\n\n# @tag 乙\n### b\nGET https://x/2\n', {});
+  assert.deepEqual(t.requests.map((r) => r.tag), ['甲', '乙']);
 });
 ok('序列化把 @tag 写在 ### 之后第一行', () => {
   const s = H.serializeRequest({ title: 'abc', tag: '甲', method: 'GET', url: 'https://x', headers: [] }, {});
   assert.equal(s.split('\n')[1], '# @tag 甲');
+});
+ok('serializeRequests 每个集合只写一个分界头', () => {
+  const s = H.serializeRequests([
+    { title: 'a1', method: 'GET', url: 'https://x/1', headers: [], tag: '甲' },
+    { title: 'a2', method: 'GET', url: 'https://x/2', headers: [], tag: '甲' },
+    { title: 'b1', method: 'GET', url: 'https://x/3', headers: [], tag: '乙' }
+  ], {});
+  assert.equal((s.match(/^# @tag /gm) || []).length, 2, '两个集合两行标签，不是三条');
+  assert.match(s, /^# ═+ 甲 ═+$/m, '标签上方要有集合分界头');
+  assert.equal(s.split('\n')[0].charAt(0), '#', '文件以分界头开始');
+});
+ok('追加时接着文件末尾的集合写，不重复分界头', () => {
+  const s = H.serializeRequests([{ title: 'a2', method: 'GET', url: 'https://x/2', headers: [], tag: '甲' }], { activeTag: '甲' });
+  assert.ok(s.indexOf('# @tag') < 0, '同一个集合续写不再插标签');
 });
 ok('没有 tag 不写多余行', () => {
   const s = H.serializeRequest({ title: 'abc', method: 'GET', url: 'https://x', headers: [] }, {});

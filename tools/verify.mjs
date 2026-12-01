@@ -1218,20 +1218,29 @@ ok('导入：三种格式都认，且降级项不许静默', () => {
   assert(/不执行脚本/.test(imp), '脚本只保留不执行，且要写明');
 });
 
-ok('来源 tag：# @tag 能往返，颜色不落盘', () => {
-  const H = read('ui/http-file.js'), core = read('ui/core.js'), css = read('ui/app.css');
+ok('来源 tag：集合级作用域，一个集合只写一行', () => {
+  const H = read('ui/http-file.js'), core = read('ui/core.js'), css = read('ui/app.css'), app = read('ui/app.js');
   assert(/@tag/.test(H), 'http-file.js 要解析 # @tag');
-  assert(/out\.push\('# @tag ' \+ tagValue\(req\.tag\)\)/.test(H), '序列化要把 tag 写回 ### 之后');
-  assert(/tag: pendingTag \|\| ''/.test(H), '解析要把它挂到请求上');
+  assert(/out\.push\('# @tag ' \+ tagValue\(req\.tag\)\)/.test(H), '单段序列化要把 tag 写回 ### 之后');
+  assert(/if \(req\.tag && !opts\.skipTag\)/.test(H), '分组写盘时段内不再重复标签');
+  assert(/var activeTag = ''/.test(H), '标签要跨段落延续（集合级作用域）');
+  assert(/tag: activeTag,/.test(H), '段落继承当前生效的集合');
+  assert(/function serializeRequests/.test(H), '要能按集合分组写盘');
+  assert(/function tagBanner/.test(H), '每个集合开头要有分界头');
   /* 空串必须按「没给」处理：从 cURL 导入的 tab 天生没 tag，存回一条带 tag 的段时
    * 若把空串当显式清空，一个保存动作就把来源标签抹了 */
   assert(/tag: \(req\.tag != null && String\(req\.tag\)\.trim\(\) !== ''\) \? req\.tag : \(target\.tag \|\| ''\)/.test(read('ui/http-store.js')),
     '段落级重写不能把 tag 洗掉，且空串不能当清空');
+  assert(/skipTag: !!ownTag && ownTag === ctxTag/.test(read('ui/http-store.js')),
+    '同一集合内改字段不该再长出一行标签');
   /* 颜色由名字派生：文件里存了色值，换个人打开就会不一致 */
   assert(/function tagColor/.test(core) && /TAG_COLORS/.test(core), '颜色要靠名字稳定派生');
   assert(!/tagColor[^]*?hsl/.test(H), '解析器里不许出现颜色');
   assert(/\.tg-0\{--tg-h:355\}/.test(css), '12 个色相类要在 CSS 里定义');
   assert(/\[data-dbx-theme="light"\] \.pa-root \.tagchip/.test(css), '亮色主题要单独给一套可读配色');
+  /* 侧栏：标签挂在集合分界头上，段内请求不再人人顶一个色块 */
+  assert(/const bands=\[\];/.test(app) && /'tg-head'/.test(app), '侧栏按集合分段，标签在段首');
+  assert(!/item\.insertBefore\(tagChip/.test(app), '请求行里不再重复塞色块');
 });
 
 ok('导入落盘：追加只拼末尾，不重排已有内容', () => {
@@ -1241,6 +1250,7 @@ ok('导入落盘：追加只拼末尾，不重排已有内容', () => {
   assert(/while\(lines\.length && lines\[lines\.length-1\]\.trim\(\)===''\) lines\.pop\(\)/.test(app),
     '追加前只压尾部空行，其余字节原样保留');
   assert(/serializeCollection\(\{fileVars/.test(app), '新建走整份序列化');
+  assert(/serializeRequests\(reqs,\{eol:eol,activeTag:tail\}\)/.test(app), '追加要接着文件末尾的集合写，不重复分界头');
   /* 单集合文件不该为标签让出宽度：只有混了多个来源才显示 */
   assert(/const showTag=Object\.keys\(tagSet\)\.length>1/.test(app), '侧栏只在多来源时显示 tag');
 });
