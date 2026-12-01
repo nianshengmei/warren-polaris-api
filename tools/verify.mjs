@@ -9,7 +9,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const VERSION = '1.3.0';
+const VERSION = '1.2.2';
 let pass = 0;
 function ok(name, fn) { fn(); pass++; console.log('  ok  ' + name); }
 function read(p) { return fs.readFileSync(path.join(root, p), 'utf8'); }
@@ -1193,7 +1193,7 @@ ok('请求体 JSON：多色高亮 + 美化 / 压缩', () => {
   assert(/execCommand\('insertText'/.test(app), '整篇替换走 execCommand，Ctrl+Z 还能撤回去');
 });
 
-/* ---------- 1.3.0 导入：Postman / OpenAPI → .http，来源 tag ----------
+/* ---------- 1.2.2 导入：Postman / OpenAPI → .http，来源 tag ----------
  * 纯函数翻译器 + 一个入口 + 带颜色的来源标签。这里钉的是「改了就出事」的几条：
  * tag 语法必须能往返、颜色不许落盘、追加不许整文件重写。 */
 ok('导入：一个入口，格式自动识别', () => {
