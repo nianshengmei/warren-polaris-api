@@ -288,13 +288,20 @@
    * 配对握手：把名单封在口令派生的密钥里。
    * 接收方「解得开」这一个动作，同时证明了口令对、且拿到的公钥没被掉包。
    */
-  async function sealPair(pass, plaintext, c) {
+  /**
+   * 把「名单 + token」封进口令派生的密钥里。
+   *
+   * keep 传旧的 {salt, iterations} 就复用同一份盐 —— **新成员加入时必须这样**：
+   * 内容密钥 K 也是从这份盐派生的，换盐等于换 K，之前所有版本正文立刻全解不开。
+   */
+  async function sealPair(pass, plaintext, c, keep) {
     var C = pickCrypto(c);
-    var salt = new Uint8Array(SALT_LEN);
-    C.getRandomValues(salt);
-    var key = await pairKey(pass, salt, KDF_ITER, C);
+    var salt = keep && keep.salt ? unb64(keep.salt) : new Uint8Array(SALT_LEN);
+    if (!(keep && keep.salt)) C.getRandomValues(salt);
+    var iter = (keep && keep.iterations) || KDF_ITER;
+    var key = await pairKey(pass, salt, iter, C);
     var sealed = await sealWithKey(key, plaintext, C);
-    return { salt: b64(salt), iv: sealed.iv, ct: sealed.ct, iterations: KDF_ITER };
+    return { salt: b64(salt), iv: sealed.iv, ct: sealed.ct, iterations: iter };
   }
 
   /** 解不开就抛 E_BAD_PASS —— 不要区分"口令错"和"数据坏"，两者对用户是同一件事。 */

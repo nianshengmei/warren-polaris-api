@@ -9,7 +9,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const VERSION = '1.2.2';
+const VERSION = '1.2.3';
 let pass = 0;
 function ok(name, fn) { fn(); pass++; console.log('  ok  ' + name); }
 function read(p) { return fs.readFileSync(path.join(root, p), 'utf8'); }
@@ -529,6 +529,17 @@ ok('v0.6.4：图标/文案/署名与上游可区分', () => {
   assert(/fork/i.test(m.description), 'manifest 描述要说明是 fork');
   const store = JSON.parse(read('.dbx-store.json'));
   assert(/community fork/i.test(store.description), '商店描述要说明 community fork');
+  /* 商店把 description 当「列表里的一行」用（CONTRIBUTING.md: one-line description shown in
+   * the marketplace）。曾经写成 2000+ 字的整篇说明，卡片里根本读不完。这里钉住上限，
+   * 也钉住必须出现的几条卖点 —— 改文案时删掉一条能力，比写错更难被发现。 */
+  assert(store.description.length <= 700, '商店描述要控制在一段之内（<=700 字符）');
+  assert(!/\n/.test(store.description), '商店描述不能换行');
+  ['.http', 'WebSocket', 'mock', 'Postman'].forEach((k) => {
+    assert(new RegExp(k.replace('.', '\\.'), 'i').test(store.description), `商店描述要提到 ${k}`);
+  });
+  const zh = (store.localizations || {})['zh-CN'] || {};
+  assert(zh.description && /\.http/.test(zh.description) && /Postman/.test(zh.description),
+    'zh-CN 描述要同步，并提到两种调用方式');
   assert(/misxzaiz/i.test(store.releaseNotes) && /0\.2\.0/.test(store.releaseNotes), '版本说明要注明派生来源');
   assert(/许可与署名/.test(read('README.md')), 'README 需要「许可与署名」小节');
 });
@@ -1347,6 +1358,13 @@ ok('lan-page.js 必须在 app.js 之前加载', () => {
   assert(iPage > 0, 'index.html 要加载 lan-page.js');
   assert(iPage < iApp, 'lan-page.js 必须排在 app.js 之前：app.js 在 await DBX.ready 的微任务里就绑按钮，晚一步就永远绑不上');
   assert(/id="lanBtn"/.test(html), '顶栏要有「共享」入口');
+  /* 判定层漏加载的表现是「面板能打开，一点按钮就 CO.xxx is not a function」，
+     排错了顺序则是整块白屏 —— 两种都得在这拦下来。 */
+  const iCollab = html.indexOf('lan-collab.js');
+  const iSign = html.indexOf('lan-sign.js');
+  assert(iCollab > 0, 'index.html 要加载 lan-collab.js');
+  assert(iCollab < iPage, 'lan-collab.js 必须排在 lan-page.js 之前');
+  assert(iCollab > iSign, 'lan-collab.js 排在 lan-sign.js 之后（它要读 POLARIS_HTTP，别抢）');
 });
 
 ok('分享界面不直接 fetch 局域网地址', () => {
@@ -1378,11 +1396,102 @@ ok('接收方必须验名单签名', () => {
   assert(/口令不对/.test(lp), '口令错要说口令错');
 });
 
-ok('P1 不假装接收提交', () => {
+ok('投稿只排队，绝不直接改 A', () => {
   const lp = read('ui/lan-page.js');
-  /* 这一版还没有版本和锁；收到提交必须明确回 501，不能悄悄丢进 inbox 让人以为成功了 */
-  assert(/E_NOT_IMPLEMENTED/.test(lp), '未实现功能要回明确错误码');
-  assert(/share\/resolve/.test(lp), '处理完要回结果并清 inbox');
+  const cl = read('ui/lan-collab.js');
+  /* 这是整个模型的支点：别人提交只是投递，A 的写入口只有「采纳」一个。
+     一旦 applyIncoming 里出现 writeText(A)，所有者就失去了审阅权。 */
+  const incoming = lp.slice(lp.indexOf('async function applyIncoming'), lp.indexOf('async function applyJoin'));
+  assert(incoming.length > 200, '要有 applyIncoming');
+  assert(!/writeText\(S\.share\.path/.test(incoming), '收投稿时不许写 A');
+  assert(/messages\.json/.test(incoming), '投稿要进消息中心');
+  assert(/pending\//.test(incoming), '正文要单独存，列表不能背着密文');
+  assert(/queued: true/.test(incoming), '回执要明说「已排队」而不是「已采纳」');
+  /* 只留请求段：对方的 @var / @file_id 灌进 A 会污染变量区 */
+  assert(/splitHead/.test(incoming), '投稿要剥掉文件头再排队');
+});
+
+ok('采纳才写 A，且只往后追加', () => {
+  const lp = read('ui/lan-page.js');
+  const cl = read('ui/lan-collab.js');
+  const acc = lp.slice(lp.indexOf('async function doAccept'), lp.indexOf('async function doReject'));
+  assert(/CO\.appendBlock/.test(acc), '采纳要走统一的追加函数');
+  assert(/await writeText\(S\.share\.path, next\)/.test(acc), '采纳才写 A');
+  /* 落盘顺序：先文件、再 seq、最后消息置终态。反过来崩了就永久丢内容。 */
+  assert(acc.indexOf('writeText(S.share.path') < acc.indexOf('msgDecide'), '先写文件再置终态');
+  assert(/appendBlock\(aText, block, author, ts\)/.test(cl), '追加要独立成纯函数');
+  assert(/# ====== /.test(cl), '分隔注释要有固定格式');
+  assert(/A 里已有的行一个字节都不改|已有的字节/.test(cl), '追加不许动 A 原有内容');
+});
+
+ok('拒绝也留档，且不会把内容写进 A', () => {
+  const lp = read('ui/lan-page.js');
+  const rej = lp.slice(lp.indexOf('async function doReject'), lp.indexOf('async function snapshotShare'));
+  assert(/msgDecide\(S\.messages, id, 'rejected'/.test(rej), '拒绝要记终态');
+  assert(!/writeText\(S\.share\.path/.test(rej), '拒绝当然不能写 A');
+  assert(/对方看不到/.test(rej), '理由只留在本机，不能让人以为是公开评价');
+});
+
+ok('采纳是幂等的（重复点不会追加两遍）', () => {
+  const cl = read('ui/lan-collab.js');
+  /* 已采纳的投稿再点一次采纳会多贴一段一模一样的接口 —— 测试里钉死 */
+  assert(/if \(m\.status !== 'pending'\) return m;/.test(cl), '终态消息不许再被改');
+  const t = read('tools/lan-collab.test.mjs');
+  assert(/防重复采纳/.test(t), '要有这条测试');
+});
+
+ok('强制下发：打 forced 标记，成员侧先备份再覆盖', () => {
+  const lp = read('ui/lan-page.js');
+  const cl = read('ui/lan-collab.js');
+  assert(/function afterForce/.test(cl), '要有专门的强制下发状态转移');
+  assert(/s\.forced = true/.test(cl), 'forced 要落盘，不然成员分不清普通更新和强制覆盖');
+  assert(/CO\.afterForce/.test(lp), '下发要真的用上它');
+  const sync = lp.slice(lp.indexOf('async function syncCopy'), lp.indexOf('async function saveCopyReg'));
+  /* 覆盖是不可逆的：备份必须在覆盖之前，且不问用户（强制就是强制） */
+  assert(sync.indexOf('历史') < sync.indexOf('await writeText(c.path, text)'), '先备份再覆盖');
+  assert(/forced/.test(sync), '成员侧要看 forced');
+});
+
+ok('副本侧彻底没有锁了', () => {
+  const lp = read('ui/lan-page.js');
+  const cl = read('ui/lan-collab.js');
+  assert(!/function acquire\(/.test(cl) && !/function release\(/.test(cl), '锁的纯函数要删干净');
+  assert(!/c\.leaseId/.test(lp), '客户端还在用 leaseId 就是没改干净');
+  assert(!/lockUntil/.test(lp), 'lockUntil 也要清掉');
+  /* 旧客户端还会发 lock，要明确让它升级，而不是假装成功 */
+  assert(/it\.kind === 'lock'\) result = \{ status: 410/.test(lp), '旧客户端的 lock 要回 410');
+});
+
+ok('P2 加入协作：自签自验 + 名单只由 owner 签', () => {
+  const lp = read('ui/lan-page.js');
+  const sg = read('ui/lan-sign.js');
+  /* 加入请求来自一个还不在名单里的人，所以不能走「先查名单再验签」 */
+  assert(/async function applyJoin/.test(lp), '要有 applyJoin');
+  assert(/verifyRequest\(jwk, params, sig/.test(lp), '加入请求要用它自己带的公钥验签');
+  assert(/members\.sig = await SG\.signJson\(S\.key, members\)/.test(lp), '名单只能由 owner 签名');
+  assert(/already: true/.test(lp), '重复加入要幂等，不能把 seq 推上去');
+  /* 复用盐是硬约束：内容密钥 K 也从这份盐派生，换盐 = 已有版本全解不开 */
+  assert(/function sealPair\(pass, plaintext, c, keep\)/.test(sg), 'sealPair 要能复用旧盐');
+  assert(/keep && keep\.salt \? unb64\(keep\.salt\)/.test(sg), '复用盐的实现要对');
+  assert(/S\.share\.pass, *\n? *JSON\.stringify\(\{ members: members, token: share\.token \}\), crypto, oldBox/.test(lp),
+    '重新封装要带上旧容器');
+});
+
+ok('副本是文件夹，B 在物理上独立的一份里改', () => {
+  const lp = read('ui/lan-page.js');
+  /* 用户的原话：「对 B 和 C 来说，我只分享给了个文件夹」。
+     所以接收时建目录、写自己那份，而不是往一个平铺文件名里塞。 */
+  assert(/var dir = joinPath\(joinPath\(S\.work, '_shared'\)/.test(lp), '接收要建文件夹');
+  assert(/dir: dir,/.test(lp), '副本元数据要记住文件夹，备份要用它');
+  assert(/c\.dir \|\| dirname\(c\.path\)/.test(lp), '备份目录要能回退到 path 的父目录');
+});
+
+ok('P2 版本历史能取回，且取回不覆盖别人', () => {
+  const lp = read('ui/lan-page.js');
+  assert(/data-restore=/.test(lp), '版本列表要有取回按钮');
+  assert(/snapshot\?shareId=/.test(lp) && /seq=' \+ seq/.test(lp), '取回要拉指定版本的密文');
+  /* 取回只写本地；要让大家都看到必须再提交一次，这层语义不能含糊 */
+  assert(/取回」只把这个版本写回你本地的文件/.test(lp), '取回的范围要说清楚');
 });
 
 ok('mock 与分享共用一个监听（不是各开一个端口）', () => {
