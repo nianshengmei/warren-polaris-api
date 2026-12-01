@@ -406,6 +406,10 @@
           outputFile: req.outputFile != null ? req.outputFile : target.outputFile,
           preScript: req.preScript != null ? req.preScript : target.preScript,
           postScript: req.postScript != null ? req.postScript : target.postScript,
+          /* tag 显式给了就改，没给（null / 空串）就沿用文件里那一行 ——
+           * 段落级重写不能把来源标签洗掉：从 cURL 导入的 tab 本来就没有 tag，
+           * 存回一条带 tag 的段时如果按空串算「显式清空」，一个保存动作就把标签抹了。 */
+          tag: (req.tag != null && String(req.tag).trim() !== '') ? req.tag : (target.tag || ''),
           interfaceId: o.interfaceId || target.interfaceId || req.interfaceId || null
         };
 
@@ -465,6 +469,7 @@
           outputFile: req.outputFile || null,
           preScript: req.preScript || null,
           postScript: req.postScript || null,
+          tag: req.tag || '',
           interfaceId: o.interfaceId || req.interfaceId || null
         };
         var block = H.serializeRequest(merged, { eol: cur.eol }).split(/\r?\n/);
@@ -682,6 +687,7 @@
             id: r.interfaceId || (c.path + '#' + r.line),
             interfaceId: r.interfaceId || null,
             name: r.title || r.name,
+            tag: r.tag || '',
             method: r.method,
             url: r.url,
             params: [blankRow()],

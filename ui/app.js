@@ -9,7 +9,7 @@
  *           window.DBXBridge（storage ready）
  */
 (function () {
-const { $, $$, uid, esc, el, METHODS, bytes, ms, methodColor, setStatus, toast, copy, fmtDate, BINARY, tryJSON } = window.POLARIS_CORE;
+const { $, $$, uid, esc, el, METHODS, bytes, ms, methodColor, tagChip, setStatus, toast, copy, fmtDate, BINARY, tryJSON } = window.POLARIS_CORE;
 const JV = window.POLARIS_JV;
 const { getByPath, collectPaths, viewRaw, viewObject, viewTable, toggleRawWrap, filterBar } = JV;
 const { parseCurl, toCurl, shortUrl, splitUrl } = window.POLARIS_CURL;
@@ -49,6 +49,7 @@ function newTab(seed){
   return Object.assign({
     id:uid(), name:'未命名请求', savedId:null, dirty:false,
     method:'GET', url:'', params:[blankRow()], headers:[blankRow()],
+    tag:'',   /* 来源标签：从 .http 的 # @tag 读出来，只在请求条上做提示，不参与发送 */
     bodyType:'none', body:'', formBody:[blankRow()],
     mpParts:[mpBlank()], mpBoundary:'',
     reqTab:'params', respView:'object', respPath:'', respFilter:'', tableSel:null,
@@ -519,7 +520,7 @@ function storeReqFromTab(t){
     else if(t.bodyType==='form') headers.push({k:'Content-Type',v:'application/x-www-form-urlencoded'});
     else if(t.bodyType==='multipart') headers.push({k:'Content-Type',v:'multipart/form-data; boundary='+multipartBoundaryOf(t)});
   }
-  return { name:t.name, title:t.name, method:t.method, url:t.url, headers, body, bodyType:t.bodyType };
+  return { name:t.name, title:t.name, tag:t.tag||'', method:t.method, url:t.url, headers, body, bodyType:t.bodyType };
 }
 
 /* 把当前 tab 写回它所属的那一段 */
@@ -992,6 +993,9 @@ function renderFileGroup(g,q,stat){
     stat.total+=g.requests.length;
     if(q && !matched.length && !g.name.toLowerCase().includes(q)) return null;
     const list=q?matched:g.requests; stat.shown+=list.length;
+    /* 只有「一个文件里混了多个来源」时才显示 tag —— 单集合的文件不该为标签让出宽度 */
+    const tagSet={}; g.requests.forEach(r=>{ if(r.tag) tagSet[r.tag]=1; });
+    const showTag=Object.keys(tagSet).length>1;
     const isMock=g.kind==='mock';
     const gEl=el('div','group'+(g.collapsed&&!q?' collapsed':'')+(isMock?' mock-group':''));
     const head=el('div','group-head');
@@ -1024,7 +1028,8 @@ function renderFileGroup(g,q,stat){
       item.innerHTML=`<span class="mb ${methodColor(r.method)}">${r.method}</span><span class="rn">${esc(r.name)}</span>`;
       const rn=el('button','rx rr','✎'); rn.title='重命名'; rn.onclick=e=>{e.stopPropagation();renameSaved(g,r);};
       const x=el('button','rx','✕'); x.title='删除'; x.onclick=e=>{e.stopPropagation();deleteSaved(g,r);};
-      item.append(rn,x); item.onclick=()=> isMock?openMockAt(g.path,r):openSaved(r);
+      item.append(rn,x);
+      if(showTag&&r.tag) item.insertBefore(tagChip(r.tag),rn); item.onclick=()=> isMock?openMockAt(g.path,r):openSaved(r);
       const nameEl=item.querySelector('.rn');
       if(nameEl) nameEl.ondblclick=e=>{ e.stopPropagation(); renameSaved(g,r); };
       /* 拖拽：同一文件内调顺序 = 整段搬移（S2.5d）；跨文件搬段仍不做（会丢注释，留 1.0.1） */
@@ -1460,6 +1465,14 @@ function renderRequestBar(){
   const lbl=$('#methodLabel'); lbl.textContent=t.method; lbl.className=methodColor(t.method);
   const urlIn=$('#url'); if(document.activeElement!==urlIn) urlIn.value=t.url;
   updateResolvedPreview();
+  /* 来源标签贴在 URL 输入框右端：切 tab 就换，不用去侧栏确认这条请求属于哪个 collection */
+  const wrap=urlIn&&urlIn.parentElement;
+  if(wrap){
+    const old=wrap.querySelector('.tagchip'); if(old) old.remove();
+    const has=!!(t.tag||'').trim();
+    wrap.classList.toggle('has-tag',has);
+    if(has) wrap.appendChild(tagChip(t.tag));
+  }
   /* WEBSOCKET：同一个按钮位置，换成「连接 / 断开」——
    * 不给 WS 另做一个按钮，否则请求条上同时存在「发送」和「连接」，人还得先判断该点哪个。 */
   const sb=$('#sendBtn');
@@ -2471,6 +2484,216 @@ function relTime(now,at){
 
 /* ===================== cURL：导入 + 导出 ===================== */
 /* parseCurl/tokenizeCurl/toCurl/shortUrl/splitUrl 抽离至 curl.js（window.POLARIS_CURL），此处仅保留 UI 编排 */
+/* ===================== 导入：一个入口（cURL 文本 / 接口文件） =====================
+ * 顶栏只有一个「⤓ 导入」，点开两项。文件这条路完全交给 importer.js 的纯函数：
+ * 识别格式 → 预览（请求数 / 来源 tag / 警告）→ 落成 .http。
+ * 这里不猜格式、不静默丢警告，也不改写文件里已有的内容（追加只拼文件末尾）。 */
+let impMenuOutside=null;
+function closeImportMenu(){
+  const menu=$('#importMenu'); if(menu) menu.classList.remove('open');
+  if(impMenuOutside){ document.removeEventListener('mousedown',impMenuOutside,true); impMenuOutside=null; }
+}
+function toggleImportMenu(){
+  const menu=$('#importMenu'); if(!menu) return;
+  if(menu.classList.contains('open')){ closeImportMenu(); return; }
+  menu.classList.add('open');
+  impMenuOutside=e=>{
+    if(menu.contains(e.target)) return;
+    if(e.target.closest && e.target.closest('#curlImportBtn')) return;
+    closeImportMenu();
+  };
+  document.addEventListener('mousedown',impMenuOutside,true);
+  $$('#importMenu .import-item').forEach(b=>{
+    b.onclick=()=>{ closeImportMenu(); if(b.dataset.imp==='curl') openCurlImport(); else openFileImport(); };
+  });
+}
+
+/* 选文件 → 读 → 识别 → 预览。识别失败就把原因和「该怎么办」一起摆出来，不留白。 */
+async function openFileImport(){
+  const IMP=window.POLARIS_IMPORT;
+  if(!IMP||!window.POLARIS_HTTP){ setStatus('导入模块没加载（importer.js）','err'); return; }
+  let picked=null;
+  try{ picked=await DBX.invoke('http/pickFile',{mode:'open',title:'选择 Postman / OpenAPI / Swagger 文件',ext:'json'},{timeoutMs:600000}); }
+  catch(e){ setStatus('打开文件对话框失败：'+((e&&e.message)||e),'err'); return; }
+  if(!picked||picked.cancelled||!picked.path) return;
+  let text='';
+  try{ const rd=await DBX.invoke('http/readFile',{path:picked.path}); text=String((rd&&rd.content)||''); }
+  catch(e){ setStatus('读取文件失败：'+((e&&e.message)||e),'err'); return; }
+  if(!text.trim()){ setStatus('文件是空的','warn'); return; }
+
+  const res=IMP.importText(text);
+  if(!res.ok){ showImportError(res,picked.name||picked.path); return; }
+  showImportPreview(res,{fileName:picked.name||res.name,srcPath:picked.path,text:text});
+}
+
+function showImportError(res,fileName){
+  const bg=$('#modalBg'); const m=el('div','modal');
+  m.innerHTML='<h3>导入失败</h3>'
+    +'<div class="sub">'+esc(fileName||'')+'</div>'
+    +'<div class="imp-stat"><span class="imp-badge">'+esc(res.label||'无法识别')+'</span></div>'
+    +'<div class="field"><label>为什么</label><div style="font-size:12.5px;line-height:1.7;color:var(--ink)">'+esc(res.message||'')+'</div></div>'
+    +(res.hint?'<div class="field"><label>怎么办</label><div style="font-size:12.5px;line-height:1.7;color:var(--dim)">'+esc(res.hint)+'</div></div>':'');
+  const acts=el('div','acts'); const sp=el('div'); sp.style.flex='1';
+  const ok=el('button','btn primary','知道了'); ok.onclick=close;
+  acts.append(sp,ok); m.appendChild(acts);
+  bg.innerHTML=''; bg.appendChild(m); bg.classList.add('open'); ok.focus();
+  bg.onclick=e=>{ if(e.target===bg) close(); };
+  function close(){ bg.classList.remove('open'); bg.innerHTML=''; }
+}
+
+/* 预览：把「要发生什么」在写盘之前讲清楚。tag 可以一键关掉（全部并成一个文件时不需要区分）。 */
+function showImportPreview(res,ctx){
+  const IMP=window.POLARIS_IMPORT;
+  const bg=$('#modalBg'); const m=el('div','modal'); m.style.maxWidth='660px';
+  const files=(state.collections||[]).filter(g=>g.path&&g.kind!=='mock');
+  let useTags=true;
+  let cur=res;
+
+  const head=el('div');
+  head.innerHTML='<h3>导入「'+esc(res.name||ctx.fileName||'')+'」</h3>'
+    +'<div class="sub">'+esc(ctx.fileName||'')+' · 识别为 <b>'+esc(res.label)+'</b></div>';
+  m.appendChild(head);
+
+  const stat=el('div','imp-stat');
+  m.appendChild(stat);
+
+  /* 来源标签 */
+  const tagField=el('div','field');
+  m.appendChild(tagField);
+
+  /* 目标：新建 / 追加 */
+  const tgtField=el('div','field');
+  const fileOpts=files.map(g=>'<option value="'+esc(g.path)+'">'+esc(g.name)+'</option>').join('');
+  tgtField.innerHTML='<label>落到哪里</label><div class="imp-target">'
+    +'<select id="impTarget"><option value="__new">＋ 新建 .http 文件</option>'+fileOpts+'</select>'
+    +'<div class="imp-new" id="impNew"><input id="impName" type="text" spellcheck="false" /></div></div>'
+    +'<div style="font-size:11px;color:var(--dimmer);margin-top:6px;line-height:1.6">新建会整份写入；追加只把新请求拼到所选文件末尾，<b>文件里已有内容一个字节都不动</b>。</div>';
+  m.appendChild(tgtField);
+
+  /* 警告 */
+  const warnField=el('div','field');
+  m.appendChild(warnField);
+
+  const acts=el('div','acts'); const sp=el('div'); sp.style.flex='1';
+  const cancel=el('button','btn ghost','取消'); cancel.onclick=close;
+  const ok=el('button','btn primary','导入'); ok.onclick=doImport;
+  acts.append(sp,cancel,ok); m.appendChild(acts);
+
+  const nameInput=tgtField.querySelector('#impName');
+  nameInput.value=(res.name||'imported').replace(/[\\/:*?"<>|]/g,'_').slice(0,60);
+  const sel=tgtField.querySelector('#impTarget');
+  const newBox=tgtField.querySelector('#impNew');
+  function syncTarget(){
+    const isNew=sel.value==='__new';
+    newBox.style.display=isNew?'flex':'none';
+    ok.textContent=isNew?'新建并导入':'追加进去';
+  }
+  sel.addEventListener('change',syncTarget); syncTarget();
+
+  function paint(){
+    const s=cur.stats||{};
+    stat.innerHTML='<span>请求 <b>'+s.requests+'</b></span>'
+      +'<span>来源 <b>'+(cur.tags?cur.tags.length:0)+'</b></span>'
+      +'<span>带请求体 <b>'+(s.bodyCount||0)+'</b></span>'
+      +'<span>提醒 <b>'+(s.warnings||0)+'</b></span>';
+    tagField.innerHTML='<label style="display:flex;align-items:center;gap:8px"><input id="impTagsOn" type="checkbox" '+(useTags?'checked':'')+' style="width:auto;height:auto"> 按来源打标签（写进文件是 <code># @tag 名字</code>，颜色自动配）</label>';
+    const box=el('div','imp-tags');
+    if(useTags && cur.tags && cur.tags.length){
+      cur.tags.forEach(t=>box.appendChild(tagChip(t)));
+    }else{
+      box.innerHTML='<span style="font-size:11.5px;color:var(--dimmer)">不打标签：所有请求混在一起，无法按来源区分</span>';
+    }
+    tagField.appendChild(box);
+    warnField.innerHTML='';
+    if(cur.warnings && cur.warnings.length){
+      warnField.innerHTML='<label>需要知道的事（'+cur.warnings.length+'）</label>';
+      const w=el('div','imp-warns');
+      cur.warnings.forEach(x=>{ const row=el('div','w'); const s2=el('span'); s2.textContent=x; row.appendChild(s2); w.appendChild(row); });
+      warnField.appendChild(w);
+    }else{
+      warnField.innerHTML='<label>需要知道的事</label><div style="font-size:11.5px;color:var(--dim)">没有降级项，全部原样搬过来了</div>';
+    }
+    const cb=tagField.querySelector('#impTagsOn');
+    if(cb) cb.onchange=()=>{ useTags=cb.checked; cur=IMP.importText(ctx.text,{tagMode:useTags?'collection':'none'}); paint(); };
+  }
+  paint();
+
+  async function doImport(){
+    if(sel.value==='__new'){
+      const nm=(nameInput.value||'').trim();
+      if(!nm){ setStatus('请填写文件名','err'); return; }
+      await runImport(cur,{mode:'new',name:nm});
+    }else{
+      await runImport(cur,{mode:'append',path:sel.value});
+    }
+    close();
+  }
+
+  bg.innerHTML=''; bg.appendChild(m); bg.classList.add('open');
+  bg.onclick=e=>{ if(e.target===bg) close(); };
+  m.addEventListener('keydown',e=>{ if(e.key==='Escape') close(); });
+  function close(){ bg.classList.remove('open'); bg.innerHTML=''; }
+}
+
+/* 真正落盘。两条路都不重排已有内容：
+ *   新建 —— 整份序列化（这里没有「已有内容」可保护）；
+ *   追加 —— 读原文、压掉尾部空行、空一行、拼新段，其余字节原样保留。 */
+async function runImport(res,opt){
+  const H=window.POLARIS_HTTP;
+  if(!DOCS.enabled||!DOCS.store||!DOCS.dir){
+    setStatus('导入需要工作目录：先在侧栏「＋ 挂载 .http」里选一个位置','warn');
+    return;
+  }
+  const reqs=(res.requests||[]).map(r=>({
+    title:r.title||r.name||'', name:r.name||r.title||'', tag:r.tag||'',
+    method:r.method, url:r.url, headers:r.headers||[],
+    body:r.body==null?'':String(r.body), bodyType:r.bodyType||'none',
+    bodyFromFile:r.bodyFromFile||null,
+    preScript:r.preScript||null, postScript:r.postScript||null
+  }));
+  if(!reqs.length){ setStatus('没有可导入的请求','warn'); return; }
+
+  let targetPath='';
+  if(opt.mode==='new'){
+    const text=H.serializeCollection({fileVars:res.fileVars||{},requests:reqs},
+      {eol:'\n',header:'# 由 '+(res.label||'外部文件')+' 导入（'+reqs.length+' 个请求）',notes:false});
+    let c=null;
+    try{ c=await DOCS.store.createCollection(opt.name,{text:text}); }
+    catch(e){ setStatus('写入失败：'+((e&&e.message)||e),'err'); return; }
+    if(!c||!c.ok){
+      setStatus(c&&c.reason==='EXISTS'?('已有同名文件「'+opt.name+'」，换个名字'):('创建文件失败：'+((c&&c.reason)||'')),'err');
+      return;
+    }
+    targetPath=c.path;
+    await registerDocFile(targetPath);
+  }else{
+    targetPath=opt.path;
+    let cur=null;
+    try{ cur=await DOCS.store.read(targetPath); }
+    catch(e){ setStatus('读取目标文件失败：'+((e&&e.message)||e),'err'); return; }
+    const eol=cur.eol||'\n';
+    const blocks=reqs.map(r=>H.serializeRequest(r,{eol:eol})).join(eol+eol);
+    const lines=String(cur.text||'').split(/\r?\n/);
+    while(lines.length && lines[lines.length-1].trim()==='') lines.pop();
+    const head=lines.length?lines.join(eol)+eol+eol:'';
+    const w=await DOCS.store.writeText(targetPath,head+blocks+eol,{baseMtime:cur.mtime});
+    if(!w.ok){
+      setStatus(w.reason==='CONFLICT'?'文件刚被别处改过，请重试':'写入失败：'+((w.reason||'')+(w.error?' · '+w.error:'')),'err');
+      return;
+    }
+    await refreshDocs(true);
+  }
+
+  const g=await patchGroup(targetPath);
+  renderSidebar();
+  setStatus('已导入 '+reqs.length+' 个请求 → '+STORE.baseName(targetPath),'ok');
+  if(g&&g.requests&&g.requests.length){
+    /* 打开第一条新增的请求，导入完就能直接改/发，不用再找 */
+    const first=opt.mode==='new'?g.requests[0]:g.requests[g.requests.length-reqs.length];
+    if(first) openSaved(first);
+  }
+}
+
 function openCurlImport(){
   const bg=$('#modalBg'); const m=el('div','modal');
   m.innerHTML='<h3>导入 cURL</h3><div class="sub">粘贴一条 curl 命令，解析为新的请求 tab（支持 -X -H -d --data-raw -u -b -G --json、--flag=value 等号写法、curl.exe 前缀）。</div>';
@@ -2614,6 +2837,7 @@ function openSaved(r){
   const exist=state.tabs.find(t=>t.savedId===r.id); if(exist){ state.activeTab=exist.id; renderAll(); followSource(exist); return; }
   const t=newTab({
     name:r.name, savedId:r.id, method:r.method, url:r.url,
+    tag:r.tag||'',
     params:JSON.parse(JSON.stringify(r.params||[blankRow()])),
     headers:JSON.parse(JSON.stringify(r.headers||[blankRow()])),
     bodyType:r.bodyType||'none', body:r.body||'',
@@ -2877,7 +3101,7 @@ function bindEvents(){
   const sv=$('#saveBtn'); if(sv) sv.onclick=saveCurrent;
   const srcb=$('#srcBtn'); if(srcb) srcb.onclick=()=>openSourceForTab();
   const cb=$('#curlBtn'); if(cb) cb.onclick=()=>copy(toCurl(activeTab(), resolveVars),'cURL 已复制');
-  const ci=$('#curlImportBtn'); if(ci) ci.onclick=openCurlImport;
+  const ci=$('#curlImportBtn'); if(ci) ci.onclick=toggleImportMenu;
   const cr=$('#copyResBtn'); if(cr) cr.onclick=()=>{ const t=activeTab(); const d=getDrilled(t); if(!t.response||t.response.error)return; copy(d.hasJSON?JSON.stringify(d.data,null,2):(t.response.text||''),'已复制'); };
   const dl=$('#dlBtn'); if(dl) dl.onclick=downloadResp;
   const wr=$('#wrapBtn'); if(wr) wr.onclick=()=>{ const on=toggleRawWrap(); $('#wrapBtn').style.color=on?'var(--brand)':''; renderRespBody(); };

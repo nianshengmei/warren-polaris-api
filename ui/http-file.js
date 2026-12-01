@@ -240,6 +240,20 @@
     interface: 'wpa 接口身份，用于关联调用历史'
   };
 
+  /* ---- 来源标签（wpa 扩展，仍然是普通 # 注释）----
+   *   # @tag 用户中心     这条请求来自哪个 collection / 分组
+   *
+   * 用途只有一个：一个 .http 里装多个来源时能一眼分开（导入多个 Postman 集合最常见）。
+   * 名字整行取（允许中文和空格），限长 60；颜色不落盘，由 UI 按名字派生 ——
+   * 同一个 tag 在任何机器、任何人打开都是同一个颜色，不需要同步调色板。 */
+  var TAG_LINE_RE = /^#\s*@tag(?:\s+(.*))?$/i;
+  var TAG_MAX = 60;
+
+  function tagValue(s) {
+    var t = String(s == null ? '' : s).replace(/[\r\n\t]+/g, ' ').replace(/^\s+|\s+$/g, '').replace(/\s{2,}/g, ' ');
+    return t.slice(0, TAG_MAX);
+  }
+
   /* ---- mock 模式（.http.mock）----
    * 一个 .http.mock = 一个 collection，每个 ### 段是一条 mock 路由。
    * 语法与 .http 完全同构，只是「空行之后写的是响应体」而不是请求体。
@@ -321,6 +335,7 @@
     var scriptKind = null;
     var pendingName = null;
     var pendingTitle = null;   /* ### 后的标题：@name 只用来做引用键，展示仍用标题 */
+    var pendingTag = null;
     var seq = 0;
 
     function finish() {
@@ -422,6 +437,7 @@
         interfaceIdLine: pendingInterfaceIdLine || undefined,
         name: pendingName || '',
         title: pendingTitle || '',
+        tag: pendingTag || '',
         method: method,
         isWs: isWs,
         url: trimRight(line.url),
@@ -451,6 +467,7 @@
       }
       pendingName = null;
       pendingTitle = null;
+      pendingTag = null;
       pendingInterfaceId = null;
       pendingInterfaceIdLine = 0;
       phase = 'headers';
@@ -599,6 +616,23 @@
       if (/^#\s*@name\s+/i.test(trimmed)) {
         var nn = trimmed.replace(/^#\s*@name\s+/i, '').trim();
         if (cur) cur.name = nn; else pendingName = nn;
+        if (cur) cur.rawLines.push(raw);
+        continue;
+      }
+
+      /* --- 来源标签 # @tag ---
+       * 位置同 @name：需要写在「纯注释」判定之前，否则会被当普通注释吞掉。
+       * 写在 ### 之后（请求行之前）是最常见的写法，此时 cur 还没建，走 pending。 */
+      var tgm = TAG_LINE_RE.exec(trimmed);
+      if (tgm) {
+        var tv = tagValue(tgm[1]);
+        if (!tv) {
+          warnings.push('第 ' + lineNo + ' 行的 @tag 没有写名字，已忽略');
+        } else if (cur) {
+          cur.tag = tv;
+        } else {
+          pendingTag = tv;
+        }
         if (cur) cur.rawLines.push(raw);
         continue;
       }
@@ -842,6 +876,7 @@
     var notes = opts.notes !== false;
     var out = [];
     out.push(req.title ? '### ' + req.title : '###');
+    if (req.tag) out.push('# @tag ' + tagValue(req.tag));
     if (req.interfaceId) {
       out.push('# @interface_id ' + req.interfaceId + (notes ? '  ' + ID_NOTE.interface : ''));
     }
@@ -891,6 +926,8 @@
     mpMime: mpMime,
     serializeRequest: serializeRequest,
     serializeCollection: serializeCollection,
+    tagValue: tagValue,
+    TAG_MAX: TAG_MAX,
     ID_NOTE: ID_NOTE,
     resolveVars: resolveVars,
     resolveDeep: resolveDeep,

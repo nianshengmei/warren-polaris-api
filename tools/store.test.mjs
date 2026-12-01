@@ -152,6 +152,33 @@ async function main() {
     assert.match(fs.readFileSync(p, 'utf8'), /^### 最简请求\n# @interface_id if000123/m);
   });
 
+  await ok('写回不洗掉 # @tag：空串等于「没给」，显式给才改', async () => {
+    const p = path.join(dir, 'tagged.http');
+    fs.writeFileSync(p, '### 有标签\n# @tag 订单服务\nGET https://x/1\n\n### 没标签\nGET https://x/2\n', 'utf8');
+    const doc = H.parseHttpFile(fs.readFileSync(p, 'utf8'), { fileName: 'tagged.http' });
+    /* 从 cURL 导入的 tab 天生没有 tag，存回一条带 tag 的段时不能把它抹掉 */
+    await store.writeRequest(p, { line: doc.requests[0].line, method: 'GET', url: 'https://x/1?p=2', tag: '' });
+    let after = H.parseHttpFile(fs.readFileSync(p, 'utf8'), { fileName: 'tagged.http' });
+    assert.equal(after.requests[0].tag, '订单服务', '空串不能当「清空标签」');
+    assert.equal(after.requests[0].url, 'https://x/1?p=2', 'URL 该改还是要改');
+
+    await store.writeRequest(p, { line: after.requests[0].line, method: 'GET', url: 'https://x/1?p=2', tag: '会员中心' });
+    after = H.parseHttpFile(fs.readFileSync(p, 'utf8'), { fileName: 'tagged.http' });
+    assert.equal(after.requests[0].tag, '会员中心', '显式给了就改成新的');
+    assert.equal(after.requests[1].tag, '', '别的段不受影响');
+  });
+
+  await ok('追加请求时把 tag 一起写进去', async () => {
+    const p = path.join(dir, 'append-tag.http');
+    fs.writeFileSync(p, '### 已有\nGET https://x/a\n', 'utf8');
+    const r = await store.appendRequest(p, { title: '新增', method: 'GET', url: 'https://x/b', headers: [], body: '', bodyType: 'none', tag: '库存服务' });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    const after = H.parseHttpFile(fs.readFileSync(p, 'utf8'), { fileName: 'append-tag.http' });
+    assert.equal(after.requests.length, 2);
+    assert.equal(after.requests[1].tag, '库存服务');
+    assert.equal(after.requests[0].tag, '', '已有段照旧');
+  });
+
   await ok('mtime 冲突：baseMtime 过期直接 CONFLICT，且文件不被改', async () => {
     const p = path.join(dir, 'with-ids.http');
     const doc = H.parseHttpFile(fs.readFileSync(p, 'utf8'), { fileName: 'with-ids.http' });

@@ -9,7 +9,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const VERSION = '1.2.1';
+const VERSION = '1.3.0';
 let pass = 0;
 function ok(name, fn) { fn(); pass++; console.log('  ok  ' + name); }
 function read(p) { return fs.readFileSync(path.join(root, p), 'utf8'); }
@@ -1193,9 +1193,62 @@ ok('请求体 JSON：多色高亮 + 美化 / 压缩', () => {
   assert(/execCommand\('insertText'/.test(app), '整篇替换走 execCommand，Ctrl+Z 还能撤回去');
 });
 
+/* ---------- 1.3.0 导入：Postman / OpenAPI → .http，来源 tag ----------
+ * 纯函数翻译器 + 一个入口 + 带颜色的来源标签。这里钉的是「改了就出事」的几条：
+ * tag 语法必须能往返、颜色不许落盘、追加不许整文件重写。 */
+ok('导入：一个入口，格式自动识别', () => {
+  const html = read('ui/index.html'), app = read('ui/app.js'), imp = read('ui/importer.js');
+  assert(/window\.POLARIS_IMPORT/.test(imp), 'importer.js 要挂到 window.POLARIS_IMPORT');
+  assert(/<script src="\.\/importer\.js"><\/script>/.test(html), 'index.html 要加载 importer.js');
+  const iFile = html.indexOf('http-file.js'), iImp = html.indexOf('importer.js');
+  assert(iFile > 0 && iImp > iFile, 'importer.js 必须排在 http-file.js 之后（要用它的序列化器）');
+  /* 顶栏只留一个导入按钮：两个入口会让人先判断该点哪个 */
+  assert((html.match(/id="curlImportBtn"/g) || []).length === 1, '导入按钮只能有一个');
+  assert(/data-imp="curl"/.test(html) && /data-imp="file"/.test(html), '菜单两项：cURL 文本 / 接口文件');
+  assert(/function openFileImport/.test(app), '要有文件导入入口');
+  assert(/POSTMAN|NEED_POSTMAN/.test(imp), 'Apifox/Insomnia 原生格式要给「改用 Postman 导出」的指引');
+});
+
+ok('导入：三种格式都认，且降级项不许静默', () => {
+  const imp = read('ui/importer.js');
+  assert(/postman-dump/.test(imp), 'Postman 数据转储（多集合）要认');
+  assert(/openapi/.test(imp) && /swagger/.test(imp), 'OpenAPI 3 与 Swagger 2 都要认');
+  assert(/warnings\.push/.test(imp), '所有降级都要进 warnings');
+  assert(/MAX_REQ/.test(imp), '要有单次导入的请求数上限');
+  assert(/不执行脚本/.test(imp), '脚本只保留不执行，且要写明');
+});
+
+ok('来源 tag：# @tag 能往返，颜色不落盘', () => {
+  const H = read('ui/http-file.js'), core = read('ui/core.js'), css = read('ui/app.css');
+  assert(/@tag/.test(H), 'http-file.js 要解析 # @tag');
+  assert(/out\.push\('# @tag ' \+ tagValue\(req\.tag\)\)/.test(H), '序列化要把 tag 写回 ### 之后');
+  assert(/tag: pendingTag \|\| ''/.test(H), '解析要把它挂到请求上');
+  /* 空串必须按「没给」处理：从 cURL 导入的 tab 天生没 tag，存回一条带 tag 的段时
+   * 若把空串当显式清空，一个保存动作就把来源标签抹了 */
+  assert(/tag: \(req\.tag != null && String\(req\.tag\)\.trim\(\) !== ''\) \? req\.tag : \(target\.tag \|\| ''\)/.test(read('ui/http-store.js')),
+    '段落级重写不能把 tag 洗掉，且空串不能当清空');
+  /* 颜色由名字派生：文件里存了色值，换个人打开就会不一致 */
+  assert(/function tagColor/.test(core) && /TAG_COLORS/.test(core), '颜色要靠名字稳定派生');
+  assert(!/tagColor[^]*?hsl/.test(H), '解析器里不许出现颜色');
+  assert(/\.tg-0\{--tg-h:355\}/.test(css), '12 个色相类要在 CSS 里定义');
+  assert(/\[data-dbx-theme="light"\] \.pa-root \.tagchip/.test(css), '亮色主题要单独给一套可读配色');
+});
+
+ok('导入落盘：追加只拼末尾，不重排已有内容', () => {
+  const app = read('ui/app.js');
+  assert(/async function runImport/.test(app), '要有 runImport');
+  assert(/baseMtime:cur\.mtime/.test(app), '追加要带 mtime 做冲突检测');
+  assert(/while\(lines\.length && lines\[lines\.length-1\]\.trim\(\)===''\) lines\.pop\(\)/.test(app),
+    '追加前只压尾部空行，其余字节原样保留');
+  assert(/serializeCollection\(\{fileVars/.test(app), '新建走整份序列化');
+  /* 单集合文件不该为标签让出宽度：只有混了多个来源才显示 */
+  assert(/const showTag=Object\.keys\(tagSet\)\.length>1/.test(app), '侧栏只在多来源时显示 tag');
+});
+
 /* ---------- 1.2.0 局域网分享：身份层与签名层 ----------
  * 这两层是整套分享的地基，地基错了后面全白做。所以这里钉死几条「改了就出事」的约定，
  * 而不是只检查文件存在。 */
+
 ok('lan-identity.js / lan-sign.js 存在且挂到 window', () => {
   const id = read('ui/lan-identity.js');
   const sg = read('ui/lan-sign.js');

@@ -17,7 +17,13 @@
         <button class="env-sel" id="envSel"><span class="ehex">⬡</span><span id="envName">无环境</span><span class="car">▼</span></button>
         <div class="env-menu" id="envMenu"></div>
       </div>
-      <button class="top-act" id="curlImportBtn" title="粘贴 cURL 导入为请求">⤓ 导入 cURL</button>
+      <div class="import-wrap">
+        <button class="top-act" id="curlImportBtn" title="导入：cURL 文本，或 Postman / OpenAPI / Swagger 文件（格式自动识别）">⤓ 导入</button>
+        <div class="import-menu" id="importMenu">
+          <button class="import-item" data-imp="curl">粘贴 cURL 文本<small>解析 curl 命令为一条请求</small></button>
+          <button class="import-item" data-imp="file">导入接口文件…<small>Postman Collection / 数据转储 · OpenAPI 3 · Swagger 2（自动识别）</small></button>
+        </div>
+      </div>
       <button class="top-act" id="httpFileBtn" title="只弹系统文件对话框（资源管理器）；选中确认后才展开 .http 浮层">▤ 打开 .http</button>
       <button class="top-act" id="httpHistoryBtn" title="查看本机自动保存的请求结果">◷ 历史结果</button>
       <button class="top-act" id="mockBtn" title="MOCK 服务：把 .http.mock 变成前端/同事能访问的接口">◎ MOCK</button>
@@ -132,6 +138,7 @@
   <script src="./curl.js"></script>
   <script src="./dialogs.js"></script>
   <script src="./http-file.js"></script>
+  <script src="./importer.js"></script>
   <script src="./http-identity.js"></script>
   <script src="./http-store.js"></script>
   <script src="./lan-identity.js"></script>
