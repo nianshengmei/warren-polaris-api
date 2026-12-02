@@ -124,10 +124,23 @@ const offBody = offHeadEnd > 0 ? off.slice(offHeadEnd + 4) : '';
 check('状态行是 404', /^HTTP\/1\.1 404 /.test(off), off.split('\r\n')[0]);
 check('说清是 disabled（不是路径写错）', /"reason":"disabled"/.test(offBody), offBody.slice(0, 160));
 
-/* 3. 预检也一样（浏览器只认这一条） */
+/* 3. 预检也一样（浏览器只认这一条）。
+   1.2.5 起 CORS 不再是「一律 * + Allow-Private-Network」：
+   来源在 localhost / .local / 回环 / 私网 / 链路本地 才回显它，公网页面一个头都不给。
+   这条是复审第 6 条之外的加严项，退回去就等于把任何网页都能读本机 mock 的口子重新开了。 */
 const pre = (await raw(port, 'OPTIONS /ping HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: http://localhost\r\nAccess-Control-Request-Method: GET\r\nConnection: close\r\n\r\n')).toString('utf8');
 check('OPTIONS 回 204 且有空行', /^HTTP\/1\.1 204 /.test(pre) && pre.indexOf('\r\n\r\n') > 0, pre.slice(0, 160));
-check('预检带 CORS 头', /access-control-allow-origin:\s*\*/i.test(pre), pre.slice(0, 200));
+check('内网来源回显自己（不是 *）', /^access-control-allow-origin:\s*http:\/\/localhost$/im.test(pre), pre.slice(0, 200));
+check('内网来源带 Vary: Origin', /^vary:\s*origin$/im.test(pre), pre.slice(0, 240));
+check('内网来源才给 PNA', /^access-control-allow-private-network:\s*true$/im.test(pre), pre.slice(0, 240));
+
+const pub = (await raw(port, 'OPTIONS /ping HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://evil.example.com\r\nAccess-Control-Request-Method: GET\r\nConnection: close\r\n\r\n')).toString('utf8');
+check('公网来源的预检仍回 204（不给浏览器看 CORS 错误）', /^HTTP\/1\.1 204 /.test(pub), pub.slice(0, 120));
+check('公网来源拿不到 Allow-Origin', !/access-control-allow-origin/i.test(pub), pub.slice(0, 240));
+check('公网来源拿不到 PNA', !/access-control-allow-private-network/i.test(pub), pub.slice(0, 240));
+
+const bare = (await raw(port, 'OPTIONS /ping HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n')).toString('utf8');
+check('没有 Origin（curl/Postman）才给 *', /^access-control-allow-origin:\s*\*$/im.test(bare), bare.slice(0, 200));
 
 await call('mock/stop', {});
 child.kill();

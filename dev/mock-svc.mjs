@@ -86,16 +86,48 @@ function match(method, path) {
   return disabledHit ? { disabled: disabledHit } : { miss: true };
 }
 
+/* 和 backend/src/mock.rs 的 origin_allowed() 逐条对齐：
+ * 只认 localhost / *.local / 回环 / 私网 / 链路本地。
+ * 别人机器上的网页（公网 origin）连本机 mock 时一个 CORS 头都拿不到。 */
+function originAllowed(origin) {
+  const m = /^[a-z]+:\/\/([^/]+)/i.exec(String(origin || ''));
+  if (!m) return false;
+  let host = m[1];
+  const br = host.lastIndexOf(']');
+  /* IPv6 字面量：[::1]:8787 的冒号不能当端口分隔符 */
+  host = br >= 0 ? host.slice(0, br + 1) : host.split(':')[0];
+  const h = host.replace(/^\[|\]$/g, '').toLowerCase();
+  if (h === 'localhost' || h.endsWith('.local')) return true;
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(h)) {
+    const o = h.split('.').map(Number);
+    if (o[0] === 127 || o[0] === 10) return true;                       /* 回环 / 10/8 */
+    if (o[0] === 172 && o[1] >= 16 && o[1] <= 31) return true;          /* 172.16/12 */
+    if (o[0] === 192 && o[1] === 168) return true;                      /* 192.168/16 */
+    if (o[0] === 169 && o[1] === 254) return true;                      /* 链路本地 */
+    return false;
+  }
+  return h === '::1';
+}
+
 function corsHeaders(req) {
   const asked = req.headers['access-control-request-headers'] || '*';
-  return {
-    'Access-Control-Allow-Origin': '*',
+  const origin = req.headers.origin || '';
+  const out = {
     'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS',
     'Access-Control-Allow-Headers': asked,
     'Access-Control-Expose-Headers': '*',
-    'Access-Control-Allow-Private-Network': 'true',
     'Access-Control-Max-Age': '86400'
   };
+  if (!origin) {
+    /* 非浏览器（curl / Postman）：CORS 对它没意义，给 * 只是不让人困惑 */
+    out['Access-Control-Allow-Origin'] = '*';
+  } else if (originAllowed(origin)) {
+    out['Access-Control-Allow-Origin'] = origin;
+    out.Vary = 'Origin';
+    /* PNA 解决的是「内网页面访问内网服务」，不是「公网页面访问本机」 */
+    out['Access-Control-Allow-Private-Network'] = 'true';
+  }
+  return out;
 }
 
 function pushLog(entry) {

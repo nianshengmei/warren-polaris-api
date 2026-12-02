@@ -1074,6 +1074,12 @@ ok('mock：CORS 四条必须在（少一条前端就调不通）', () => {
   });
   const dev = read('dev/mock-svc.mjs');
   assert(dev.includes('Access-Control-Allow-Private-Network'), 'dev 桩要和真实现对齐');
+  /* 1.2.5 起 CORS 按来源判断：dev 桩不许再「一律 * + 无条件 PNA」 */
+  assert(/function originAllowed\(/.test(dev), 'dev 桩也要按来源判断，不能一律 *');
+  assert(/if \(!origin\)[\s\S]{0,240}Access-Control-Allow-Origin'\]?\s*[:=]\s*'\*'/.test(dev),
+    'dev 桩的 * 只能出现在「没有 Origin」那条分支里');
+  assert(/originAllowed\(origin\)[\s\S]{0,200}Access-Control-Allow-Origin'\]?\s*[:=]\s*origin\b/.test(dev),
+    'dev 桩对允许的来源要回显 origin');
 });
 
 ok('mock：解析走同一套状态机，不另写解析器', () => {

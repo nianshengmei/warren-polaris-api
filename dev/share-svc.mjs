@@ -44,11 +44,11 @@ function newId() {
 
 function send(res, status, body, extra) {
   const text = typeof body === 'string' ? body : JSON.stringify(body);
+  /* 1.2.5 起刻意不带 Access-Control-Allow-Origin：分享端口只给插件自己（Rust 侧 reqwest）
+   * 用，浏览器页面读不到应答。对齐全的实现在 backend/src/share.rs 的 send()。 */
   const headers = {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Expose-Headers': '*',
     'Content-Length': Buffer.byteLength(text),
   };
   if (extra) Object.assign(headers, extra);
@@ -102,13 +102,8 @@ async function handle(req, res) {
   const q = (k) => url.searchParams.get(k) || '';
 
   if (req.method === 'OPTIONS') {
-    res.writeHead(204, {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      'Access-Control-Allow-Headers': req.headers['access-control-request-headers'] || '*',
-      'Access-Control-Max-Age': '86400',
-      'Content-Length': '0',
-    });
+    /* 对齐 share.rs：预检只回 204，不带任何 CORS 头 */
+    res.writeHead(204, { 'Content-Length': '0' });
     res.end();
     return;
   }
