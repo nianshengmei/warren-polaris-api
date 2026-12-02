@@ -45,5 +45,4 @@
 - 真二进制线格式：`mock-wire`、`share-wire`、`lan-gate` 在 win/mac/linux 三平台通过（`cross-platform`，commit `2457c3b`）。
 - 产物：5 个 target + `release-candidates.json`；`windows-x64` sha256 `f392728bd1bdb3fe19f95f98925a0e1eb5631f242488994444b2db15cdc45860`、2,151,450 B；解包核对 `manifest.json`（`com.warren.polaris.api` / `1.2.5` / `warren`）与 `LICENSE`、`NOTICE`、`checksums.json` 齐全。
 
-`#631`（1.2.4）可以由 1.2.5 取代后关掉；1.2.5 的自动化 PR 起来后我再把这份说明贴过去，或者你直接在这个 PR 里继续看也行。
-需要 `/sign` 的话随时说。
+`#631`（1.2.4）已在这个 PR 起来后留言说明可关闭；需要 `/sign` 的话随时说。
