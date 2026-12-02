@@ -11,6 +11,9 @@ use std::net::TcpStream;
 
 pub const MAX_HEAD_BYTES: usize = 32 * 1024;
 pub const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
+/// 单行上限。`read_line` 在没有换行符时会一直往 String 里追加 —— 一个只发
+/// "GET /aaaa…" 的连接就能把进程内存吃干。所以每一行都必须带着上限去读。
+pub const MAX_LINE_BYTES: usize = 8 * 1024;
 
 pub struct Request {
     pub method: String,
@@ -34,15 +37,36 @@ pub fn qget(q: &[(String, String)], k: &str) -> String {
         .unwrap_or_default()
 }
 
-pub fn read_request(stream: &TcpStream) -> Option<Request> {
+/// 读一行，最多 max 字节。返回 Some(字节数)，行没有在 max 之内结束、或流结束都返回 None。
+fn read_line_capped<R: BufRead>(r: &mut R, max: usize, out: &mut String) -> Option<usize> {
+    out.clear();
+    let n = r.by_ref().take(max as u64).read_line(out).ok()?;
+    if n == 0 {
+        return None;
+    }
+    if !out.ends_with('\n') && out.len() >= max {
+        return None; // 超长且没有换行：直接当坏请求
+    }
+    Some(n)
+}
+
+/// 读请求头 + 正文。
+///
+/// `max_body_for(path)` 在**解析出路径之后、读正文之前**决定这条路径允许多大 body：
+/// 分享端点（/_wpa/*）都是小 JSON，不需要跟着 mock 一起开 16 MiB 的口子。
+///
+/// 正文按块累积，不按 Content-Length 一次性 `vec![0; len]` —— 后者在认证之前就
+/// 能让人用一个先声明 16 MiB、然后一个字节都不发的连接把内存占住。
+pub fn read_request<F>(stream: &TcpStream, max_body_for: F) -> Option<Request>
+where
+    F: Fn(&str) -> usize,
+{
     // try_clone 而不是 &mut：请求读完之后原 stream 还要用来写响应。
     let rs = stream.try_clone().ok()?;
     let mut reader = BufReader::new(rs);
 
     let mut line = String::new();
-    if reader.read_line(&mut line).ok()? == 0 {
-        return None;
-    }
+    read_line_capped(&mut reader, MAX_LINE_BYTES, &mut line)?;
     let mut it = line.split_whitespace();
     let method = it.next()?.to_uppercase();
     let target = it.next()?.to_string();
@@ -51,7 +75,7 @@ pub fn read_request(stream: &TcpStream) -> Option<Request> {
     let mut used = line.len();
     loop {
         let mut h = String::new();
-        if reader.read_line(&mut h).ok()? == 0 {
+        if read_line_capped(&mut reader, MAX_LINE_BYTES, &mut h).is_none() {
             break;
         }
         used += h.len();
@@ -96,16 +120,29 @@ pub fn read_request(stream: &TcpStream) -> Option<Request> {
         .parse::<usize>()
         .unwrap_or(0);
 
+    let cap = max_body_for(&path).min(MAX_BODY_BYTES);
     let mut body: Vec<u8> = Vec::new();
     if len > 0 {
-        if len > MAX_BODY_BYTES {
+        if len > cap {
             return None;
         }
-        let mut buf = vec![0u8; len];
-        if reader.read_exact(&mut buf).is_err() {
-            return None;
+        let mut chunk = [0u8; 16 * 1024];
+        let mut src = reader.by_ref().take(len as u64);
+        loop {
+            match src.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    body.extend_from_slice(&chunk[..n]);
+                    if body.len() > cap {
+                        return None;
+                    }
+                }
+                Err(_) => return None,
+            }
         }
-        body = buf;
+        if body.len() != len {
+            return None; // 早退：对方说有多少字节，实际没发全
+        }
     }
 
     Some(Request {

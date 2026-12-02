@@ -4,12 +4,12 @@
  *   - 网络纯 fetch 直连，受 manifest 声明的 host.network 白名单 + 浏览器 CORS 约束；
  *   - 持久化走 DBXBridge.storage（声明 host.storage），降级内存；
  *   - 去 router/currentView 依赖（DBX 单视图）。
- * IIFE 启动；依赖：window.POLARIS_CORE（$ $$ uid esc el METHODS bytes ms methodColor setStatus toast copy fmtDate BINARY tryJSON）
+ * IIFE 启动；依赖：window.POLARIS_CORE（$ $$ uid esc el elH METHODS bytes ms methodColor setStatus toast copy fmtDate BINARY tryJSON）
  *           window.POLARIS_JV（getByPath collectPaths viewRaw hlJSON viewObject viewTable toggleRawWrap filterBar configureViewHost）
  *           window.DBXBridge（storage ready）
  */
 (function () {
-const { $, $$, uid, esc, el, METHODS, bytes, ms, methodColor, tagChip, setStatus, toast, copy, fmtDate, BINARY, tryJSON } = window.POLARIS_CORE;
+const { $, $$, uid, esc, el, elH, METHODS, bytes, ms, methodColor, tagChip, setStatus, toast, copy, fmtDate, BINARY, tryJSON } = window.POLARIS_CORE;
 const JV = window.POLARIS_JV;
 const { getByPath, collectPaths, viewRaw, viewObject, viewTable, toggleRawWrap, filterBar } = JV;
 const { parseCurl, toCurl, shortUrl, splitUrl } = window.POLARIS_CURL;
@@ -548,7 +548,7 @@ async function saveToDoc(t,f){
     }
     renderTabs(); renderSidebar(); renderConflictBar();
     setStatus('已写入「'+f.g.name+'」','ok');
-    toast('已更新「'+esc(t.name)+'」 <b>✓</b>');
+    toast('已更新「'+t.name+'」 ✓');
     return true;
   }
   if(res.reason==='CONFLICT'){
@@ -559,7 +559,7 @@ async function saveToDoc(t,f){
     t.docConflict.dismissed=false;   /* 用户点过保存就重新亮出来，不能因为先前「稍后」而静默 */
     renderConflictBar();
     setStatus('文件已在别处被修改，请选择保留哪一份','warn');
-    toast('「'+esc(t.name)+'」在磁盘上被改过 <b>⚠</b>');
+    toast('「'+t.name+'」在磁盘上被改过 ⚠');
     return false;
   }
   setStatus('保存失败：'+(res.reason||'写入被拒')+(res.error?(' · '+res.error):''),'err');
@@ -763,9 +763,9 @@ function renderSidebar(){
   if(DOCS.enabled && DOCS.map && window.POLARIS_MAP){
     renderSidebarMapped(tree,q,stat);
   }else{
-    if(!state.collections.length) tree.appendChild(el('div','tree-empty','还没有任何分组。<br>点击右上角 ＋ 新建一个。'));
+    if(!state.collections.length) tree.appendChild(elH('div','tree-empty','还没有任何分组。<br>点击右上角 ＋ 新建一个。'));
     state.collections.forEach(g=>{ const node=renderFileGroup(g,q,stat); if(node) tree.appendChild(node); });
-    if(q && stat.shown===0) tree.appendChild(el('div','tree-empty','没有匹配「'+esc(q)+'」的请求。'));
+    if(q && stat.shown===0) tree.appendChild(el('div','tree-empty','没有匹配「'+q+'」的请求。'));
   }
   if(prevScroll) tree.scrollTop=prevScroll;   // 恢复滚动位置（搜索/点击重建不打断浏览）
   $('#stSaved').textContent=stat.total;
@@ -783,9 +783,9 @@ function renderSidebarMapped(tree,q,stat){
   bindRootDrop(rootZone);
   tree.appendChild(rootZone);
   if(!view.folders.length && !view.unfiled.length){
-    tree.appendChild(el('div','tree-empty','侧栏是空的。<br>点「＋ 挂载 .http」选一个文件，或「＋ 新建 mock」开一套新接口。'));
+    tree.appendChild(elH('div','tree-empty','侧栏是空的。<br>点「＋ 挂载 .http」选一个文件，或「＋ 新建 mock」开一套新接口。'));
   }else if(q && stat.shown===0){
-    tree.appendChild(el('div','tree-empty','没有匹配「'+esc(q)+'」的请求。'));
+    tree.appendChild(el('div','tree-empty','没有匹配「'+q+'」的请求。'));
   }
   const mount=el('button','pending-bar','＋ 挂载 .http');
   mount.title='打开一个 .http / .rest / .http.mock 文件，同时把它挂到侧栏（只写映射，不动文件内容）';
@@ -1005,7 +1005,7 @@ function renderFileGroup(g,q,stat){
     const act=el('span','gact');
     /* 文件 → 源码：这是浮层现在唯一的入口（浮层里已经没有文件列表） */
     if(DOCS.enabled&&g.path){
-      const src=el('button','x src','&lt;/&gt;'); src.title=isMock?'在 mock 浮层里打开这个文件':'在 .http 源码里打开这个文件';
+      const src=elH('button','x src','&lt;/&gt;'); src.title=isMock?'在 mock 浮层里打开这个文件':'在 .http 源码里打开这个文件';
       src.onclick=e=>{e.stopPropagation();openSourceForFile(g);};
       act.appendChild(src);
     }
@@ -1331,9 +1331,9 @@ function renderEnv(){
   const none=el('button','env-item'+(!state.activeEnv?' on':''),'<span>无环境</span><small>不解析变量</small>');
   none.onclick=()=>{ state.activeEnv=null; rememberEnv(null); persist(); renderEnv(); renderRequestBar(); $('#envMenu').classList.remove('open'); };
   menu.appendChild(none);
-  const mng=el('button','env-item manage','<span>⚙ 管理环境与变量…</span>'); mng.onclick=()=>{ $('#envMenu').classList.remove('open'); openEnvManager(); };
+  const mng=elH('button','env-item manage','<span>⚙ 管理环境与变量…</span>'); mng.onclick=()=>{ $('#envMenu').classList.remove('open'); openEnvManager(); };
   menu.appendChild(mng);
-  const to=el('button','env-item manage','<span>⏱ 请求超时：'+esc(fmtTimeout(ui.timeoutMs))+'</span>'); to.onclick=()=>{ $('#envMenu').classList.remove('open'); openTimeoutSettings(); };
+  const to=elH('button','env-item manage','<span>⏱ 请求超时：'+esc(fmtTimeout(ui.timeoutMs))+'</span>'); to.onclick=()=>{ $('#envMenu').classList.remove('open'); openTimeoutSettings(); };
   menu.appendChild(to);
 }
 function openEnvManager(){
@@ -1738,7 +1738,7 @@ function renderBodyEditor(pane,t){
     const st=el('span','json-state'); st.id='jsonState'; bar.appendChild(st);
   }
   pane.appendChild(bar);
-  if(t.bodyType==='none'){ pane.appendChild(el('div','body-none','该请求没有 Body。<br>选择 JSON / 文本 / Form 以编辑请求体。')); }
+  if(t.bodyType==='none'){ pane.appendChild(elH('div','body-none','该请求没有 Body。<br>选择 JSON / 文本 / Form 以编辑请求体。')); }
   else if(t.bodyType==='form'){ const host=el('div'); host.style.cssText='height:calc(100% - 49px);overflow:auto'; host.appendChild(kvEditor(t.formBody,{kPlace:'字段名',vPlace:'字段值',onChange:()=>{markDirty(t);persist();}})); pane.appendChild(host); }
   else if(t.bodyType==='multipart'){
     if(!Array.isArray(t.mpParts)||!t.mpParts.length) t.mpParts=[mpBlank()];
@@ -2751,7 +2751,7 @@ async function saveCurrent(){
     persist(); renderTabs(); renderSidebar();
     /* 每次点都给出可见反馈：重复保存不再像「点了没反应」 */
     setStatus('已更新「'+t.name+'」', 'ok');
-    toast('已更新「'+esc(t.name)+'」 <b>✓</b>');
+    toast('已更新「'+t.name+'」 ✓');
     return;
   } }
   if(DOCS.enabled) return saveToDocNew(t);
@@ -2834,7 +2834,7 @@ async function appendToDoc(t,path,newFileName,name){
   if(g&&g.requests[res.index]) setTabDocRef(t,target,g.requests[res.index],g.mtime);
   renderTabs(); renderSidebar();
   setStatus('已写入「'+(g?g.name:STORE.baseName(target))+'」','ok');
-  toast('已保存「'+esc(name)+'」 <b>✓</b>');
+  toast('已保存「'+name+'」 ✓');
 }
 
 /* ---------- 表单 → 源码：跟着走 ----------

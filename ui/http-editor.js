@@ -1886,7 +1886,7 @@
     try {
       await invoke('http/writeFile', { path: target, content: text });
     } catch (e) {
-      toast('生成失败：' + esc(e.message || e));
+      toast('生成失败：' + (e.message || e));
       return;
     }
     toast('已写入 ' + targetName + '（' + segs.length + ' 段）');
@@ -2049,7 +2049,7 @@
         /* 调用挂了很久才报错 = 对话框很可能已经弹出来（用户正在里面选），
          * 此时不要再降级弹第二个对话框，否则会出现「两个选择框」。 */
         if (Date.now() - t0 > 2000) {
-          toast('系统对话框没有返回结果：' + esc(S.pickError));
+          toast('系统对话框没有返回结果：' + S.pickError);
           return { cancelled: true };
         }
       }
@@ -2130,7 +2130,7 @@
         await markDiskVersion();
         renderConflictHint();
         return afterSave(true);
-      } catch (e) { setSaveState('err', e); toast('另存为失败：' + esc(e.message || e)); return false; }
+      } catch (e) { setSaveState('err', e); toast('另存为失败：' + (e.message || e)); return false; }
     }
     var path = ensureHttpExt(pick.path);
     try {
@@ -2141,11 +2141,11 @@
       S.conflict = null;
       await markDiskVersion();
       renderConflictHint();
-      toast('已另存为 <b>' + esc(fileNameOf(path)) + '</b> ✓');
+      toast('已另存为 ' + fileNameOf(path) + ' ✓');
       return afterSave(true) && true;
     } catch (e) {
       setSaveState('err', e);
-      toast('另存为失败：' + esc(e.message || e));
+      toast('另存为失败：' + (e.message || e));
       return false;
     }
   }
@@ -2162,13 +2162,13 @@
       r = await api.saveNewMock(docText(), { name: S.name });
     } catch (e) {
       setSaveState('err', e);
-      toast('保存失败：' + esc(e && e.message || e));
+      toast('保存失败：' + (e && e.message || e));
       return false;
     }
     if (!r || r.cancelled) { setSaveState('dirty'); return false; }   /* 用户取消：保持未保存，不报错 */
     if (!r.ok) {
       setSaveState('err', r);
-      toast('保存失败：' + esc(r.reason || '未知原因'));
+      toast('保存失败：' + (r.reason || '未知原因'));
       return false;
     }
     await bindPath(r.path, r.dir || dirOf(r.path));
@@ -2176,7 +2176,7 @@
     S.conflict = null;
     await markDiskVersion();
     renderConflictHint();
-    toast('已保存为 <b>' + esc(fileNameOf(r.path)) + '</b> ✓');
+    toast('已保存为 ' + fileNameOf(r.path) + ' ✓');
     return afterSave(true);
   }
 
@@ -2240,7 +2240,7 @@
       await markDiskVersion();           /* 自己写完，基线跟着抬到新版本 */
       afterSave(manual);
       renderConflictHint();
-      if (manual) toast('已保存到 <b>' + esc(S.name || fileNameOf(S.path)) + '</b> ✓（第 ' + S.saveCount + ' 次）');
+      if (manual) toast('已保存到 ' + (S.name || fileNameOf(S.path)) + ' ✓（第 ' + S.saveCount + ' 次）');
       savePrefs();
       if (r && r.size >= 0 && E.foot) updateFoot();
       /* 源码改了 = 侧栏的请求列表/名称可能变，顺手让它重扫（同一资源目录） */
@@ -2251,7 +2251,7 @@
       return true;
     } catch (e) {
       setSaveState('err', e);
-      if (manual) toast('保存失败：' + esc(e.message || e));
+      if (manual) toast('保存失败：' + (e.message || e));
       return false;
     }
   }
@@ -2301,7 +2301,7 @@
     opts = opts || {};
     if (!path) return false;
     if (S.path !== path) {
-      try { await openPath(path); } catch (e) { toast('打开失败：' + esc(e.message || e)); return false; }
+      try { await openPath(path); } catch (e) { toast('打开失败：' + (e.message || e)); return false; }
     } else {
       await ensureFresh(path);                  /* 同一文件：表单刚写过就重读，否则看到的是旧 URL */
     }
@@ -2386,7 +2386,7 @@
       return true;
     } catch (e) {
       if (opts.restore) { S.open = false; S.collapsed = false; if (edge) edge.classList.remove('on'); return false; }
-      toast('打开失败：' + esc(e.message || e));
+      toast('打开失败：' + (e.message || e));
       return false;
     }
   }
@@ -2489,17 +2489,17 @@
     if (opts.path) { await openPath(opts.path); return; }
 
     var hit = matchRegistered(name);
-    if (hit) { await openPath(hit); toast('侧栏里已有同名文件，直接打开它：<b>' + esc(fileNameOf(hit)) + '</b>'); return; }
+    if (hit) { await openPath(hit); toast('侧栏里已有同名文件，直接打开它：' + fileNameOf(hit)); return; }
 
     var dir = workspaceDir();
     if (dir) {
       try {
         var p = await writeCopy(dir, String(name || 'imported.http'), text);
         await openPath(p);
-        toast('已复制到工作目录并打开：<b>' + esc(fileNameOf(p)) + '</b>');
+        toast('已复制到工作目录并打开：' + fileNameOf(p));
         return;
       } catch (e) {
-        toast('写入工作目录失败：' + esc(e.message || e));
+        toast('写入工作目录失败：' + (e.message || e));
       }
     }
 
@@ -2520,7 +2520,7 @@
     await loadEnvs('');
     reparse();
     setSaveState('dirty');
-    toast('已载入 <b>' + esc(S.name) + '</b>（未绑定磁盘，保存时会让你选位置）');
+    toast('已载入 ' + S.name + '（未绑定磁盘，保存时会让你选位置）');
     if (ta) ta.focus();
   }
 
@@ -2574,7 +2574,7 @@
     }
     if (url && !/^[a-zA-Z][a-zA-Z0-9+.\-]*:\/\//.test(url)) {
       if (/\{\{/.test(url)) {
-        toast('URL 含未解析变量：' + esc(url));
+        toast('URL 含未解析变量：' + url);
         S.lastRun[req.line] = 'err'; renderGutter();
         return;
       }
@@ -2638,7 +2638,7 @@
             if (k !== 'Content-Type' && /^content-type$/i.test(k)) delete headers[k];
           });
         } catch (e) {
-          toast('multipart 组装失败：' + esc(e.message || e));
+          toast('multipart 组装失败：' + (e.message || e));
           S.lastRun[req.line] = 'err'; renderGutter();
           return;
         }
@@ -2658,7 +2658,7 @@
         } catch (e) {
           body = rv(req.body || '');
           bodyBase64 = '';
-          toast('外部 body 读取失败，改用内联 body：' + esc(e.message || e));
+          toast('外部 body 读取失败，改用内联 body：' + (e.message || e));
         }
       } else {
         body = rv(req.body || '');
@@ -2682,7 +2682,7 @@
       S.lastRun[req.line] = (resp && resp.error) ? 'err' : (resp.status >= 400 ? 'warn' : 'ok');
     } catch (e) {
       S.lastRun[req.line] = 'err';
-      toast('运行失败：' + esc(e.message || e));
+      toast('运行失败：' + (e.message || e));
     }
     S.gutterSig = '';
     renderGutter();
@@ -2724,7 +2724,7 @@
     try {
       pick = await pickNative('open');
     } catch (e) {
-      toast('打开失败：' + esc(e.message || e));
+      toast('打开失败：' + (e.message || e));
       return;
     }
     if (!pick) {
@@ -2750,12 +2750,12 @@
       if (typeof f.text === 'function') text = await f.text();
     } catch (e) { }
     if (!text && f.handleId) text = await readByHandle(f.handleId);
-    if (!text && f.size) { toast('读取失败：<b>' + esc(name) + '</b> 可能不是文本文件'); return; }
+    if (!text && f.size) { toast('读取失败：' + name + ' 可能不是文本文件'); return; }
     if (!text && !f.size) { toast('拖入的是文件夹或空文件，请拖具体文件'); return; }
 
     S.lastOpenAt = Date.now();
     await openContent(name, text, { size: f.size, path: f.path || f.filePath || '' });
-    if (arr.length > 1) toast('一次只打开一个，已打开 <b>' + esc(name) + '</b>');
+    if (arr.length > 1) toast('一次只打开一个，已打开 ' + name);
   }
 
   /* 全屏拖入遮罩 + HTML5 drop。

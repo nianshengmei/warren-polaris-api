@@ -1,9 +1,9 @@
 /* json-view.js — 共享 JSON 渲染核心：路径下钻、原始高亮、对象树、数据表格（多表格/列宽拖拽/智能单元格）。
  * 自原版 relay-devkit core/json-view.js 移植：去 ES module，改 IIFE 挂 window.POLARIS_JV。
- * 工具函数（$ el esc copy bytes fmtDate）从 window.POLARIS_CORE 注入。
+ * 工具函数（$ el elH esc copy bytes fmtDate）从 window.POLARIS_CORE 注入。
  */
 (function(){
-const { $, el, esc, copy, bytes, fmtDate } = window.POLARIS_CORE;
+const { $, el, elH, esc, copy, bytes, fmtDate } = window.POLARIS_CORE;
 // core/json-view.js — 共享 JSON 渲染核心：路径下钻、原始高亮、对象树、数据表格（多表格/列宽拖拽/智能单元格）。
 // 被 API 工具与 JSON 工具共用。core 不依赖任何应用代码：表格的「持久化」与「重渲染」通过 configureViewHost 反转注入。
 
@@ -49,7 +49,7 @@ function viewRaw(r,data){
   if(data!==undefined){ html=hlJSON(JSON.stringify(data,null,2)); }
   else if(r.isBinary){ html=esc(`[二进制内容 · ${r.contentType} · ${bytes(r.size)}]`); }
   else html=esc(r.text);
-  return el('pre','raw'+(wrapOn?' wrap':''),html);
+  return elH('pre','raw'+(wrapOn?' wrap':''),html);
 }
 function hlJSON(s){
   return esc(s).replace(/(&quot;(?:\\.|[^&]|&(?!quot;))*?&quot;)(\s*:)?|\b(true|false)\b|\bnull\b|(-?\d+\.?\d*(?:[eE][+\-]?\d+)?)/g,

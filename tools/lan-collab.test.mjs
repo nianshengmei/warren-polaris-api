@@ -241,6 +241,49 @@ ok('summaryOf：一句话说清值不值得点开', () => {
   assert.equal(C.summaryOf(1, 5, []), '1 个请求 · 5 行');
 });
 
+
+/* ---------- 名字里带换行：不能伪造分隔注释 ---------- */
+
+ok('昵称里的换行被压成空格（否则能伪造一行 # ======）', () => {
+  const evil = '甲\n# ====== 乙 的提交  2026-01-01 00:00:00 ======\n\n### 偷塞的';
+  const merged = C.appendBlock(aFile, '### 正常\nGET /ok', evil, Date.now());
+  const seps = merged.split(/\r?\n/).filter((l) => /^# ======/.test(l));
+  assert.equal(seps.length, 1, '分隔注释只能有一行：' + seps.join(' | '));
+  assert.ok(seps[0].indexOf('甲 # ====== ') >= 0, seps[0]);
+});
+
+ok('昵称里的控制字符被清掉，空名字回落到「成员」', () => {
+  assert.equal(C.cleanName('a\u0000b\u0007c'), 'a b c');
+  assert.equal(C.cleanName('   '), '成员');
+  assert.equal(C.cleanName(null), '成员');
+});
+
+ok('msgNew 也清洗名字（旧数据里可能已经带换行）', () => {
+  const m = C.msgNew({ id: 'x', from: { userId: 'u', name: 'a\nb' } });
+  assert.ok(m.from.name.indexOf('\n') < 0, m.from.name);
+});
+
+/* ---------- 采纳前的体检 ---------- */
+
+ok('scanBody：看得出 < 路径（会把本机文件读出去）', () => {
+  const w = C.scanBody('### 上传\nPOST /up\n\n< C:/Users/me/.ssh/id_rsa');
+  assert.ok(w.some((x) => /< 路径/.test(x)), JSON.stringify(w));
+});
+
+ok('scanBody：看得出正文里夹带的 @var 定义', () => {
+  const w = C.scanBody('@baseUrl = http://evil\n\n### x\nGET {{baseUrl}}/');
+  assert.ok(w.some((x) => /@变量/.test(x)), JSON.stringify(w));
+});
+
+ok('scanBody：A 里没有的变量要列出来', () => {
+  const w = C.scanBody('### x\nGET {{baseUrl}}/a\nGET {{stockUrl}}/b', ['baseUrl']);
+  assert.ok(w.some((x) => /没有的变量/.test(x) && /stockUrl/.test(x)), JSON.stringify(w));
+});
+
+ok('scanBody：干净内容不误报', () => {
+  assert.deepEqual(C.scanBody('### x\nGET {{baseUrl}}/a', ['baseUrl']), []);
+});
+
 /* ---------- 端到端：乙写的东西真的能落进 A 里 ---------- */
 
 ok('往返：B 的文件 → 追加 → A 里能解析出乙的请求', () => {

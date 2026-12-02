@@ -31,6 +31,13 @@ use crate::wire;
 const ACCEPT_POLL: Duration = Duration::from_millis(50);
 /// 端口回退跨度：从想要的端口往后试这么多个，全占就让系统分配。
 const PORT_SPAN: u16 = 20;
+/// 同时在处理的连接数上限。以前是「来一个开一个线程、永不设限」：
+/// 一个慢速连接就能占住一个线程，几百个连接就能把进程拖死。
+const CONN_MAX: u64 = 128;
+/// 单连接的读写超时。必须在**读请求之前**设上，否则慢速攻击可以一直挂在读上。
+const IO_TIMEOUT: Duration = Duration::from_secs(10);
+/// 分享端点只收小 JSON（投稿正文加密后也就几百 KB）。
+const SHARE_BODY_MAX: usize = 8 * 1024 * 1024;
 
 struct State {
     running: AtomicBool,
@@ -40,6 +47,8 @@ struct State {
     port: AtomicU64,
     stop: Mutex<Option<Arc<AtomicBool>>>,
     conns: AtomicU64,
+    /// 正在处理的连接数（并发门禁用）。conns 是累计值，给界面看的。
+    active: AtomicU64,
     last_peer: Mutex<String>,
 }
 
@@ -52,6 +61,7 @@ fn state() -> &'static State {
         port: AtomicU64::new(0),
         stop: Mutex::new(None),
         conns: AtomicU64::new(0),
+        active: AtomicU64::new(0),
         last_peer: Mutex::new(String::new()),
     })
 }
@@ -111,10 +121,30 @@ pub fn ensure(want_host: &str, want_port: u16) -> Result<Value, String> {
 
 /// mock 和 share 都关掉之后才真正停监听。由两个模块 stop() 调用。
 pub fn release_if_idle() {
-    if mock::is_running() || share::is_running() {
+    if share::is_running() {
+        return;
+    }
+    if mock::is_running() {
+        /* 分享停了、只剩 mock：绑定地址要缩回去。
+           以前的注释写着「反过来不缩」，理由是怕断掉正在连的同事 —— 但那一刻
+           分享已经关了，0.0.0.0 上就只剩 mock 在对外，那才是真正该收回的暴露面。 */
+        narrow_to_mock();
         return;
     }
     shutdown();
+}
+
+fn narrow_to_mock() {
+    let cur = host();
+    if cur != "0.0.0.0" && cur != "::" {
+        return;
+    }
+    let want = mock::want_host();
+    if want == "0.0.0.0" || want == "::" {
+        return; // mock 自己也要对外开放
+    }
+    let p = port();
+    let _ = rebind(&want, p);
 }
 
 pub fn status() -> Value {
@@ -188,9 +218,19 @@ fn spawn(host: &str, want_port: u16) -> Result<u16, String> {
                         let st = state();
                         st.conns.fetch_add(1, Ordering::SeqCst);
                         *st.last_peer.lock().unwrap_or_else(|e| e.into_inner()) = peer.clone();
+                        /* 并发门禁：超了就回一个 503 再关，别让 129 个慢速连接
+                           各占一个线程把进程拖死。 */
+                        if st.active.fetch_add(1, Ordering::SeqCst) >= CONN_MAX {
+                            st.active.fetch_sub(1, Ordering::SeqCst);
+                            reject_busy(stream);
+                            continue;
+                        }
                         let _ = thread::Builder::new()
                             .name("wpa-conn".to_string())
-                            .spawn(move || dispatch(stream, peer));
+                            .spawn(move || {
+                                dispatch(stream, peer);
+                                state().active.fetch_sub(1, Ordering::SeqCst);
+                            });
                     }
                     Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(ACCEPT_POLL);
@@ -226,7 +266,12 @@ fn bind_with_span(host: &str, want: u16) -> Result<TcpListener, String> {
 }
 
 fn dispatch(stream: TcpStream, peer: String) {
-    let req = match wire::read_request(&stream) {
+    /* 超时必须在读之前设：read_request 里所有读都在这个 stream 上，
+       慢速连接（先声明 Content-Length、再一字节一字节拖）会一直挂到超时为止。 */
+    let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+
+    let req = match wire::read_request(&stream, max_body_for) {
         Some(r) => r,
         None => return,
     };
@@ -235,6 +280,29 @@ fn dispatch(stream: TcpStream, peer: String) {
     } else {
         mock::handle(stream, req, peer);
     }
+}
+
+/// 分享端点的 body 都是小 JSON；mock 保留原来的 16 MiB（它本来就要收各种上传）。
+fn max_body_for(path: &str) -> usize {
+    if is_share_path(path) {
+        SHARE_BODY_MAX
+    } else {
+        wire::MAX_BODY_BYTES
+    }
+}
+
+fn reject_busy(mut stream: TcpStream) {
+    use std::io::Write;
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+    let body = b"{\"error\":\"E_BUSY\",\"message\":\"too many connections\"}";
+    let head = format!(
+        "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json; charset=utf-8\r\n\
+         Cache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(head.as_bytes());
+    let _ = stream.write_all(body);
+    let _ = stream.flush();
 }
 
 fn is_share_path(p: &str) -> bool {

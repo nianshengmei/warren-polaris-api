@@ -34,6 +34,14 @@
 
   function pad2(n) { return n < 10 ? '0' + n : String(n); }
 
+  /** 昵称会被拼进 `# ====== X 的提交 ======` 这一行：换行会把分隔注释劈成两行，
+   *  控制字符会让文件在编辑器里显示成一坨。所有来源的名字都先过这里。 */
+  function cleanName(s, fallback) {
+    var t = String(s == null ? '' : s).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!t) t = String(fallback || '成员');
+    return t.slice(0, 60);
+  }
+
   /** 人看的时间：2026-12-01 11:20:33（本地时区，和用户在文件管理器里看到的一致）。 */
   function stamp(ts) {
     var d = new Date(num(ts, Date.now()));
@@ -128,8 +136,52 @@
     if (a && !/\r?\n$/.test(a)) a += eol;
 
     var nb = b.split(/\r?\n/).join(eol);
-    var sep = '# ====== ' + String(author || '成员') + ' 的提交  ' + stamp(ts) + ' ======';
+    var sep = '# ====== ' + cleanName(author) + ' 的提交  ' + stamp(ts) + ' ======';
     return a + eol + sep + eol + eol + nb + eol;
+  }
+
+  /**
+   * 采纳前的体检：投稿正文里有些写法在 `.http` 里是**有副作用**的，原样追加进 A 之后
+   * 只要所有者点一下 ▶ 或 Run All 就会执行。这里只负责把它们挑出来讲清楚，
+   * 拦不拦由所有者决定（他要的东西本来就可能长这样）。
+   *
+   * @param body     要追加的请求段
+   * @param known    已知变量名数组（A 自己的 + 投稿带进来的）
+   * @returns {string[]} 人话警告，空数组表示没看出问题
+   */
+  function scanBody(body, known) {
+    var s = String(body == null ? '' : body);
+    var out = [];
+    var files = [];
+    var re = /^\s*<\s+(\S.*)$/gm, m;
+    while ((m = re.exec(s)) !== null) files.push(m[1].trim());
+    if (files.length) {
+      out.push('有 ' + files.length + ' 处「< 路径」：运行时会把本机那个文件的内容当请求体读出去（' +
+        files.slice(0, 3).join('、') + (files.length > 3 ? ' …' : '') + '）');
+    }
+    if (/^\s*@[\w.\-]+\s*=/m.test(s)) {
+      out.push('正文里带了 @变量 = 值 的行：追加到文件中间后，它会从这一行往下改变后面所有请求的取值');
+    }
+    var have = {};
+    (known || []).forEach(function (k) { have[String(k)] = 1; });
+    var missing = [], seen = {};
+    var vr = /\{\{\s*([\w.\-]+)\s*\}\}/g;
+    while ((m = vr.exec(s)) !== null) {
+      if (have[m[1]] || seen[m[1]]) continue;
+      seen[m[1]] = 1;
+      missing.push(m[1]);
+    }
+    if (missing.length) {
+      out.push('用到了你没有的变量：' + missing.slice(0, 5).join('、') +
+        (missing.length > 5 ? ' …' : '') + '（不并入变量的话，发出去会是字面量 {{' + missing[0] + '}}）');
+    }
+    if (/#\s*@disabled\b/.test(s)) {
+      out.push('有请求标了 # @disabled：它默认不参与 Run All，需要手动打开');
+    }
+    if (/(?:^|\n)\s*#\s*@(?:file_id|tag)\b/.test(s)) {
+      out.push('正文里有 # @file_id / # @tag：这两个是集合级指令，追加后会影响到后面的段落');
+    }
+    return out;
   }
 
   /**
@@ -234,7 +286,7 @@
     return {
       id: String(m.id || ''),
       seq: num(m.seq, 0),
-      from: { userId: String((m.from && m.from.userId) || ''), name: String((m.from && m.from.name) || '') },
+      from: { userId: String((m.from && m.from.userId) || ''), name: cleanName(m.from && m.from.name, '') },
       ts: num(m.ts, num(ts, Date.now())),
       status: 'pending',
       requests: num(m.requests, 0),
@@ -314,11 +366,13 @@
   var api = {
     stamp: stamp,
     fileStamp: fileStamp,
+    cleanName: cleanName,
     splitHead: splitHead,
     countRequests: countRequests,
     newVars: newVars,
     appendBlock: appendBlock,
     insertVars: insertVars,
+    scanBody: scanBody,
     blankState: blankState,
     normalizeState: normalizeState,
     afterAccept: afterAccept,

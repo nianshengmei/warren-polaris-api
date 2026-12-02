@@ -42,6 +42,16 @@ const PORT_DEFAULT: u16 = 8787;
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
 const EVENTS_MAX_WAIT_MS: u64 = 30_000;
 const EVENTS_POLL: Duration = Duration::from_millis(200);
+/// 每个分享待处理的写请求上限。inbox 是「对方提交、我方异步处理」的队列，
+/// 没人处理时它会一直涨 —— 而写它不需要通过认证（有 token 就能写）。
+const INBOX_MAX: usize = 200;
+/// 处理结果保留条数（对方靠 GET /commit?id= 轮询，太久远的没人会要）。
+const COMMITS_KEEP: usize = 500;
+/// 公开端点的每 IP 限速（每分钟次数）。
+///   pair-info 是口令封装的密文，拿它离线穷举口令是唯一可行的爆破路径：
+///   不限速的话同网段任何人可以每秒试几百次。20 次/分钟配合 100 bit 口令毫无意义。
+const RATE_PAIR: u32 = 20;
+const RATE_PING: u32 = 120;
 
 /* ===================== 状态 ===================== */
 
@@ -173,22 +183,35 @@ fn qget(q: &[(String, String)], k: &str) -> String {
 
 /* ===================== 连接处理 ===================== */
 
-/// 请求由 gateway 读好再交过来（一个监听、两条路由，请求只能读一次）。
+/// 连接处理。
+///
+/// 第一件事是看分享开关：分享停了就什么都不回。以前 stopped 只在 check_token 里检查，
+/// 而 ping / whoami / pair-info 走的是「不需要 token」的分支，于是关掉分享之后
+/// 这三个端点还在对外应声，照样泄露昵称、集合名和配对密文。
 pub fn handle(mut stream: TcpStream, req: Req, peer_ip: String) {
     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+
+    let st = state();
+    if !st.running.load(Ordering::SeqCst) {
+        send_json_code(&mut stream, 410, "E_ENDED", "分享已停止");
+        return;
+    }
 
     if req.method == "OPTIONS" {
         send(&mut stream, 204, b"", &[]);
         return;
     }
 
-    let st = state();
     let root = st.root.lock().unwrap_or_else(|e| e.into_inner()).clone();
 
-    /* ---------- 公开端点（不需要 token） ---------- */
+    /* ---------- 公开端点（不需要 token，但要限速） ---------- */
 
     if req.path == "/_wpa/ping" {
+        if !rate_ok(&peer_ip, "ping", RATE_PING) {
+            send_json_code(&mut stream, 429, "E_RATE", "请求太频繁，稍后再试");
+            return;
+        }
         let idx = read_json(&root.join("index.json")).unwrap_or_else(|| json!({}));
         let shares = idx.get("shares").cloned().unwrap_or_else(|| json!([]));
         let body = json!({
@@ -218,6 +241,10 @@ pub fn handle(mut stream: TcpStream, req: Req, peer_ip: String) {
     }
 
     if req.path == "/_wpa/pair-info" {
+        if !rate_ok(&peer_ip, "pair", RATE_PAIR) {
+            send_json_code(&mut stream, 429, "E_RATE", "尝试次数太多，等一会儿再试");
+            return;
+        }
         let sid = qget(&req.query, "shareId");
         if !safe_id(&sid) {
             send_json_code(&mut stream, 400, "E_BAD_SHARE", "shareId 不合法");
@@ -308,6 +335,12 @@ pub fn handle(mut stream: TcpStream, req: Req, peer_ip: String) {
             send_json_code(&mut stream, 405, "E_METHOD", "这个端点只接受 POST");
             return;
         }
+        /* 队列有上限：写 inbox 只需要 token（不需要签名），一个人猛发就能把磁盘和
+           内存写满。到顶了就回 429，让对方等所有者处理完再来。 */
+        if count_files(&sdir.join("inbox")) >= INBOX_MAX {
+            send_json_code(&mut stream, 429, "E_BUSY", "待处理请求太多，等对方处理完再提交");
+            return;
+        }
         let kind = req.path.trim_start_matches("/_wpa/").to_string();
         match push_inbox(&root, &sid, &kind, &req, &peer_ip) {
             Ok(id) => {
@@ -345,6 +378,26 @@ pub fn handle(mut stream: TcpStream, req: Req, peer_ip: String) {
 }
 
 /* ===================== 门禁 ===================== */
+
+/// 极简每 IP 限速：60 秒窗口内的计数。只用于挡住「同一台机器猛刷公开端点」。
+/// 不做全局精确限流 —— 这个服务的对手是同网段的人，不是公网 Bot。
+static RATE: OnceLock<Mutex<std::collections::HashMap<String, (u64, u32)>>> = OnceLock::new();
+
+fn rate_ok(peer: &str, bucket: &str, max: u32) -> bool {
+    let now = now_millis();
+    let map = RATE.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    let mut m = map.lock().unwrap_or_else(|e| e.into_inner());
+    if m.len() > 4096 {
+        m.retain(|_, v| now.saturating_sub(v.0) < 60_000);
+    }
+    let key = format!("{}|{}", bucket, peer);
+    let e = m.entry(key).or_insert((now, 0));
+    if now.saturating_sub(e.0) >= 60_000 {
+        *e = (now, 0);
+    }
+    e.1 = e.1.saturating_add(1);
+    e.1 <= max
+}
 
 /// shareId / commitId 只允许这些字符。**必须校验**：否则 `../../x` 能读写任意路径。
 fn safe_id(s: &str) -> bool {
@@ -414,6 +467,32 @@ fn push_inbox(root: &Path, sid: &str, kind: &str, req: &Req, peer_ip: &str) -> R
     Ok(id)
 }
 
+fn count_files(dir: &Path) -> usize {
+    fs::read_dir(dir)
+        .map(|it| it.flatten().filter(|f| f.path().is_file()).count())
+        .unwrap_or(0)
+}
+
+/// commits/ 只涨不消：每处理一条写一个结果文件，一年后就是几万个。
+/// 名字是「毫秒时间戳 + 计数器」的十六进制，字典序就是时间序，删最前面的即可。
+fn prune_commits(dir: &Path) {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .map(|it| {
+            it.flatten()
+                .filter_map(|f| f.file_name().to_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    if names.len() <= COMMITS_KEEP {
+        return;
+    }
+    names.sort();
+    let drop_n = names.len() - COMMITS_KEEP;
+    for n in names.into_iter().take(drop_n) {
+        let _ = fs::remove_file(dir.join(n));
+    }
+}
+
 fn count_inbox(root: &Path) -> usize {
     let mut n = 0;
     if let Ok(dirs) = fs::read_dir(root) {
@@ -476,6 +555,7 @@ pub fn resolve(id: &str, share_id: &str, result: Value) -> Value {
     if fs::write(cdir.join(format!("{}.result.json", id)), out.to_string()).is_err() {
         return json!({ "ok": false, "error": "写结果失败" });
     }
+    prune_commits(&cdir);
     let _ = fs::remove_file(sdir.join("inbox").join(format!("{}.req.json", id)));
     json!({ "ok": true })
 }
@@ -503,7 +583,9 @@ fn send(stream: &mut TcpStream, status: u16, body: &[u8], extra: &[(String, Stri
     head.push(format!("HTTP/1.1 {} {}", status, status_text(status)));
     head.push("Content-Type: application/json; charset=utf-8".to_string());
     head.push("Cache-Control: no-store".to_string());
-    head.push("Access-Control-Allow-Origin: *".to_string());
+    /* 这里**故意不发 Access-Control-Allow-Origin**。分享端点只有本插件的 UI 会调，
+       而 UI 走的是 Rust 的 reqwest（不受 CORS 约束）。给了 CORS 反而让浏览器里
+       任何一个网页都能读到 pair.json 密文和版本列表，方便他们离线爆破口令。 */
     for (k, v) in extra {
         head.push(format!("{}: {}", k, v));
     }

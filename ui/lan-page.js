@@ -26,6 +26,13 @@
      分享和 mock 谁先起来谁决定端口，另一个复用，实际端口以 start 的返回值为准。 */
   var DEFAULT_PORT = 8787;
 
+  /* 绑定地址的可选项。默认 0.0.0.0（要让局域网进来），但**必须是用户自己选的那一个**：
+     「只给本机看」也是合法用法（自己换台设备验证同一份文件）。 */
+  var BINDS = [
+    { v: '0.0.0.0', label: '0.0.0.0（所有网卡，局域网可见）' },
+    { v: '127.0.0.1', label: '127.0.0.1（只本机）' }
+  ];
+
   var S = {
     open: false,
     tab: 'near',
@@ -47,12 +54,10 @@
     vlist: null,        /* 打开中的版本历史：{shareId,title,list} */
     messages: [],       /* 消息中心：别人的投稿与处理结果 */
     preview: null,      /* 打开中的投稿预览：{id,msg,text,vars,picked} */
+    resume: null,       /* 上次没停的分享：{shareId,collection,readonly} —— 等用户确认才起服务 */
+    identityBroken: '', /* 身份文件存在但读不出来时记下路径（不要当成「没有身份」） */
     tabEl: null
   };
-
-  var WORDS = ['maple', 'tiger', 'river', 'amber', 'cloud', 'delta', 'ember', 'frost',
-    'glade', 'hazel', 'ivory', 'jade', 'knoll', 'larch', 'moss', 'north',
-    'ocean', 'pearl', 'quartz', 'ridge', 'stone', 'umber', 'violet', 'willow'];
 
   /* ===================== 小工具 ===================== */
 
@@ -79,23 +84,56 @@
     try { var t = await readText(p); return t ? JSON.parse(t) : null; } catch (e) { return null; }
   }
 
-  async function writeText(p, text) {
+  async function writeText(p, text, opts) {
     var d = dirname(p);
     if (d) { try { await call('http/ensureDir', { dir: d }); } catch (e) { } }
-    await call('http/writeFile', { path: p, content: String(text) });
+    var params = { path: p, content: String(text) };
+    /* atomic：先写临时文件再 rename。采纳投稿改的是用户的 .http —— 写到一半崩了
+       会留下半个文件，比「没采纳」糟得多。 */
+    if (opts && opts.atomic) params.atomic = true;
+    await call('http/writeFile', params);
   }
 
   async function writeJson(p, v) { await writeText(p, JSON.stringify(v, null, 2) + '\n'); }
+
+  /**
+   * 秘密文件（identity.json 里是加密私钥，copies.json 里是 token 和 pairKey）。
+   * 走 http/writeSecret：Unix 上 0600、临时文件 + rename 原子落盘；
+   * 老 sidecar 没有这个方法时退回普通写（至少功能不坏）。
+   */
+  async function writeSecretJson(p, v) {
+    var d = dirname(p);
+    if (d) { try { await call('http/ensureDir', { dir: d }); } catch (e) { } }
+    var text = JSON.stringify(v, null, 2) + '\n';
+    var done = false;
+    try {
+      /* 只有真的回了 path 才算写成功。宿主/桩如果不认识这个方法，返回的是
+         `{ok:true}` 之类，这时候不能当成功 —— 否则身份文件根本没落盘，
+         下次启动就变成「没有身份」。 */
+      var r = await call('http/writeSecret', { path: p, content: text });
+      done = !!(r && r.path);
+    } catch (e) { done = false; }
+    if (!done) await call('http/writeFile', { path: p, content: text });
+  }
 
   async function exists(p) {
     try { var r = await call('http/statFile', { path: p }); return !!(r && (r.exists !== false)); }
     catch (e) { return false; }
   }
 
+  /* 口令字符表：去掉 0/o/1/l/i 这些念出来会错、手抄会错的分不清的字符。
+     32 个符号 = 5 bit/字符。 */
+  var PASS_ALPHABET = '23456789abcdefghjkmnpqrstuvwxyz';
+
+  /* URL / 文件名里都能用的随机串。**不能用普通 base64**：New token 会被当作
+     pending/<id> 和 commits/<id> 的文件名，base64 里的 `/` 会凭空多出一级目录，
+     而 safe_id 又会把带 `/` 的 id 判成非法 —— 大约一半的提交因此发不出去。 */
   function newToken() {
     var b = new Uint8Array(32);
     crypto.getRandomValues(b);
-    return SG._b64(b);
+    var s = '';
+    for (var i = 0; i < b.length; i++) s += (b[i] < 16 ? '0' : '') + b[i].toString(16);
+    return s;
   }
 
   function newShareId() {
@@ -104,10 +142,20 @@
     return 'shr_' + SG._b64(b).replace(/[+/=]/g, '').slice(0, 10).toLowerCase();
   }
 
+  /**
+   * 默认口令：20 个随机字符（约 100 bit）。
+   *
+   * 以前是 `24 个词 × 1000-9999` 且用 Math.random()：满打满算 216,000 种组合（17.7 bit），
+   * 而 /_wpa/pair-info 是不需要认证就能拉的 —— 同网段任何人离线穷举几小时就能拿到 token
+   * 和内容密钥。口令本来就是「复制粘贴给对方」的东西，长一点不影响使用，
+   * 但必须让穷举没有意义。分组只是为了念的时候能断句。
+   */
   function newPass() {
-    var w = WORDS[Math.floor(Math.random() * WORDS.length)];
-    var n = 1000 + Math.floor(Math.random() * 9000);
-    return w + '-' + n;
+    var b = new Uint8Array(20);
+    crypto.getRandomValues(b);
+    var s = '';
+    for (var i = 0; i < b.length; i++) s += PASS_ALPHABET.charAt(b[i] & 31);
+    return s.slice(0, 5) + '-' + s.slice(5, 10) + '-' + s.slice(10, 15) + '-' + s.slice(15, 20);
   }
 
   function shortTime(ms) {
@@ -384,6 +432,17 @@
       return h.join('');
     }
 
+    if (S.resume) {
+      /* 重启后「上次没停」的那份：不自动起服务，但也不能让用户以为还在分享。 */
+      h.push('<div class="lp-row" style="flex-direction:column;align-items:stretch;' +
+        'border:1px solid rgba(224,160,58,.45);border-radius:6px;padding:8px 10px;margin-bottom:10px">');
+      h.push('<div><b>' + esc(S.resume.collection) + '</b> <span class="lp-tag">上次没停止</span></div>');
+      h.push('<div class="lp-note" style="margin:4px 0 6px">插件重启后不会自己开端口 —— 局域网现在连不上你。' +
+        '要继续分享就点「继续分享」，它才会重新监听。</div>');
+      h.push('<div class="lp-acts"><button class="lp-btn pri" id="lpResume">继续分享</button>' +
+        '<button class="lp-btn" id="lpForget">结束这个分享</button></div>');
+      h.push('</div>');
+    }
     h.push('<div class="lp-card"><h4>分享一个 collection</h4>');
     var files = (deps.files && deps.files()) || [];
     var httpFiles = files.filter(function (f) { return /\.(http|rest)$/i.test(f.path || f.name || ''); });
@@ -400,10 +459,15 @@
       h.push('<select class="lp-in" id="lpRole"><option value="edit">可协作（能改、能提交）</option><option value="ro">只读（只能拉取）</option></select></div>');
       h.push('<div class="lp-row"><label>口令</label><input class="lp-in" id="lpPass" value="' + esc(newPass()) + '">');
       h.push('<button class="lp-btn" id="lpRoll">换一个</button></div>');
+      h.push('<div class="lp-row"><label>监听地址</label><select class="lp-in" id="lpHost">');
+      BINDS.forEach(function (b) {
+        h.push('<option value="' + esc(b.v) + '"' + (b.v === '0.0.0.0' ? ' selected' : '') + '>' + esc(b.label) + '</option>');
+      });
+      h.push('</select></div>');
       h.push('<div class="lp-row"><label>端口</label><input class="lp-in" id="lpPort" value="' + S.port + '" style="max-width:110px">');
       h.push('<button class="lp-btn pri" id="lpStart">开始分享</button></div>');
       h.push('<div class="lp-note">和 MOCK 共用同一个端口（默认 ' + DEFAULT_PORT + '）。关掉 MOCK 不影响分享；' +
-        '端口开着也不代表 mock 能用，两边的开关是分开的。</div>');
+        '端口开着也不代表 mock 能用，两边的开关是分开的。选 127.0.0.1 时只有本机能连，适合自己多开验一遍。</div>');
     }
     h.push('</div>');
     return h.join('');
@@ -526,6 +590,17 @@
       return h.join('');
     }
 
+    if (p.warns && p.warns.length) {
+      h.push('<div class="lp-card" style="border-color:rgba(224,160,58,.5);background:rgba(224,160,58,.07)">');
+      h.push('<h4 style="color:var(--m-post,#e0a03a)">这段内容在你的文件里会做什么</h4>');
+      p.warns.forEach(function (w) {
+        h.push('<div class="lp-note" style="margin:0 0 6px;color:var(--ink,#d8dae2)">• ' + esc(w) + '</div>');
+      });
+      h.push('<div class="lp-note">采纳之后它就是文件的一部分：点 ▶ 或 Run All 会照着执行。' +
+        '不确定就先别采纳，直接问对方。</div>');
+      h.push('</div>');
+    }
+
     if (p.vars && p.vars.length) {
       h.push('<div class="lp-row" style="flex-direction:column;align-items:stretch"><label>投稿里带的新变量</label>');
       p.vars.forEach(function (v, i) {
@@ -578,9 +653,16 @@
       var aText = '';
       try { aText = await readText(S.share.path); } catch (e) { }
       var nv = CO.newVars(aText, part.vars);
-      /* 默认一个都不勾：用户定的规矩是「采纳只往末尾追加，A 里已有的东西不动」。
-         并入变量要在头部插行，那是唯一会碰到文件头的操作，必须由他主动选。 */
-      S.preview = { id: id, msg: m, text: part.body, vars: nv, picked: [] };
+      /* 「采纳」是唯一会动 A 的操作，所以这里要先把两件事摊开给所有者看：
+         1) 投稿里有没有会在 .http 里执行副作用/改变后续段落语义的写法；
+         2) A 现在长什么样（哈希），免得预览期间文件被自己/别的窗口改过还照样追加。
+         默认一个变量都不勾：用户定的规矩是「采纳只往末尾追加，A 里已有的东西不动」。 */
+      var knownA = CO.splitHead(aText).vars.map(function (v) { return v.k; });
+      S.preview = {
+        id: id, msg: m, text: part.body, vars: nv, picked: [],
+        warns: CO.scanBody(part.body, knownA),
+        aSha: await sha16(aText)
+      };
       paint();
     } catch (e) { say('err', errText(e)); } finally { busy(false); }
   }
@@ -609,9 +691,15 @@
     busy(true);
     try {
       var aText = await readText(S.share.path);
+      /* 预览到现在之间文件被改过（自己另开窗口改了、或者上一轮采纳刚追加过）：
+         这时候再追加，等于在一份没看过的内容后面接一段 —— 先让他重新预览。 */
+      if (S.preview.aSha && (await sha16(aText)) !== S.preview.aSha) {
+        say('err', '这个文件在你预览之后被改过了（可能刚处理过另一条投稿）。请重新点「预览」看一眼再采纳。');
+        return;
+      }
       var next = CO.insertVars(aText, picked);
       next = CO.appendBlock(next, body, S.preview.msg.from.name || '成员', Date.now());
-      await writeText(S.share.path, next);
+      await writeText(S.share.path, next, { atomic: true });
 
       var st = CO.normalizeState(await loadShareState(S.share.shareId));
       var seq = st.seq + 1;
@@ -696,7 +784,17 @@
 
   function meHtml() {
     if (!S.me) {
+      var warn = '';
+      if (S.identityBroken) {
+        warn = '<div class="lp-card" style="border-color:rgba(248,81,73,.55);background:rgba(248,81,73,.07)">' +
+          '<h4 style="color:var(--err,#f85149)">身份文件读不出来</h4>' +
+          '<div class="lp-note" style="color:var(--ink,#d8dae2)">' + esc(S.identityBroken) + '</div>' +
+          '<div class="lp-note">内容不是完整的 JSON（可能是写到一半断电）。别直接删：先把它复制一份留档，' +
+          '再点下面的「导入身份文件」把之前导出的内容粘回来。</div>' +
+          '</div>';
+      }
       return [
+        warn,
         '<div class="lp-card"><h4>还没有本机身份</h4>',
         '<div style="color:var(--dim);font-size:12px;line-height:1.7;margin-bottom:10px">',
         '身份完全离线：一个 userId、一对 RSA 密钥、一句口令。不连任何服务器，只存在你的电脑上。',
@@ -745,6 +843,8 @@
     /* --- 分享 --- */
     on('lpRoll', function () { var e = body.querySelector('#lpPass'); if (e) e.value = newPass(); });
     on('lpStart', function () { doStartShare(body); });
+    on('lpResume', function () { doResume(); });
+    on('lpForget', function () { doForget(); });
     on('lpStop', function () { doStopShare(); });
     on('lpCopyPass', function () { copyText(S.share && S.share.pass); });
     on('lpCopyCode', function () {
@@ -833,6 +933,12 @@
     paint();
   }
 
+  /** 正文的短哈希：只用来判「预览之后文件有没有被改过」，不是安全边界。 */
+  async function sha16(text) {
+    try { return (await SG._sha256Hex(new TextEncoder().encode(String(text)), crypto)).slice(0, 16); }
+    catch (e) { return ''; }
+  }
+
   function clearMsg() { S.msg = null; }
 
   function busy(on) {
@@ -866,10 +972,16 @@
   function identityPath() { return joinPath(S.home, '.wpa-share/identity.json'); }
 
   async function loadIdentity() {
-    var v = await readJson(identityPath());
-    if (!v) { S.me = null; return; }
+    /* 不能只用 readJson：它把「解析失败」和「文件不存在」都变成 null，
+       于是半个 JSON（写一半断电）会被当成「没有身份」，用户建个新的就把旧身份覆盖了。 */
+    var text = '';
+    try { text = await readText(identityPath()); } catch (e) { text = ''; }
+    if (!String(text).trim()) { S.me = null; return; }
+    var v = null;
+    try { v = JSON.parse(text); } catch (e) { v = null; }
+    if (!v) { S.identityBroken = identityPath(); S.me = null; return; }
     var check = ID.validate(v);
-    if (!check.ok) { S.me = null; return; }
+    if (!check.ok) { S.identityBroken = identityPath(); S.me = null; return; }
     S.me = v;
   }
 
@@ -883,7 +995,7 @@
     busy(true);
     try {
       var info = await ID.create({ name: name, pass: p1, host: '' });
-      await writeJson(identityPath(), info);
+      await writeSecretJson(identityPath(), info);
       S.me = info;
       S.key = (await ID.unlock(info, p1)).privateKey;
       say('ok', '身份已创建。指纹尾号 ' + ID.shortFp(info.fingerprint) + '，记一下，别人核对时要用。');
@@ -929,7 +1041,7 @@
       var info = ID.parse(text);
       S.me = info;
       S.key = null;
-      await writeJson(identityPath(), info);
+      await writeSecretJson(identityPath(), info);
       say('info', '身份已导入，点上面的「解锁」输一次口令就能用');
     } catch (e) { say('err', '这不像是有效的身份文件：' + errText(e)); }
   }
@@ -939,7 +1051,7 @@
     if (n == null) return;
     try {
       S.me = ID.rename(S.me, n);
-      await writeJson(identityPath(), S.me);
+      await writeSecretJson(identityPath(), S.me);
       say('ok', '昵称已改');
     } catch (e) { say('err', errText(e)); }
   }
@@ -952,7 +1064,7 @@
     try {
       var next = await ID.changePass(S.me, oldP, newP);
       S.me = next;
-      await writeJson(identityPath(), next);
+      await writeSecretJson(identityPath(), next);
       S.key = (await ID.unlock(next, newP)).privateKey;
       say('ok', '口令已改。userId 和公钥都没变，别人那边的名单不用动。');
     } catch (e) {
@@ -974,6 +1086,7 @@
 
     var role = (body.querySelector('#lpRole') || {}).value || 'edit';
     var pass = (body.querySelector('#lpPass') || {}).value || '';
+    var host = (body.querySelector('#lpHost') || {}).value || '0.0.0.0';
     var port = Number((body.querySelector('#lpPort') || {}).value) || DEFAULT_PORT;
     if (String(pass).length < 6) { say('err', '口令至少 6 位'); return; }
 
@@ -1010,9 +1123,12 @@
       /* 3. 服务端元数据
              path 是分享者自己那份文件的绝对路径：别人提交上来时，要原子写回这里，
              否则「分享者的文件」和「版本历史」会各说各话（docs §8.4）。 */
-      await writeJson(joinPath(joinPath(S.root, shareId), 'share.json'), {
+      await writeSecretJson(joinPath(joinPath(S.root, shareId), 'share.json'), {
         schema: 1, shareId: shareId, collection: name, token: token,
         ownerName: S.me.name, ownerId: S.me.userId, path: filePath,
+        /* host 要记下来：重启后「继续分享」用的是这一次选的地址，
+           而不是无条件回到 0.0.0.0。 */
+        host: host,
         readonly: role === 'ro', stopped: false, createdAt: Date.now()
       });
 
@@ -1053,7 +1169,7 @@
       await writeJson(joinPath(S.root, 'index.json'), idx);
 
       /* 7. 起服务 */
-      var started = await call('share/start', { host: '0.0.0.0', port: port, root: S.root });
+      var started = await call('share/start', { host: host, port: port, root: S.root });
       S.running = true;
       S.addr = { ip: (started && started.ip) || '127.0.0.1', port: (started && started.port) || port };
       S.port = S.addr.port;
@@ -1064,11 +1180,13 @@
       };
       S.versions = [{ seq: seq, author: S.me.name, ts: meta.ts, summary: meta.summary }];
       S.messages = [];
+      /* 新分享取代「上次没停」的那张卡片：两个都留着，用户会不知道该点哪个。 */
+      S.resume = null;
 
       /* 8. 记下本机地址 */
       var t = ID.touchAddr(S.me, S.addr.ip, S.addr.port, '', Date.now());
       S.me = t.info;
-      await writeJson(identityPath(), S.me);
+      await writeSecretJson(identityPath(), S.me);
       startInboxPolling();
 
       say('ok', '分享已开始。把口令大字那行告诉对方，或把分享码发给他。' +
@@ -1079,6 +1197,55 @@
     } finally { busy(false); }
   }
 
+  /** 继续上次没停的分享 —— 由用户点按钮触发，不再在启动时悄悄开端口。 */
+  async function doResume() {
+    if (!S.resume) return;
+    var sid = S.resume.shareId;
+    busy(true);
+    try {
+      var meta = await readJson(spath(sid, 'share.json'));
+      if (!meta || meta.stopped) { S.resume = null; say('info', '这个分享已经结束了'); return; }
+      var host = meta.host || '0.0.0.0';
+      var st = await call('share/start', { host: host, port: S.port, root: S.root });
+      S.running = !!(st && st.running);
+      S.mockShared = !!(st && st.shared);
+      S.addr = { ip: (st && st.ip) || '127.0.0.1', port: (st && st.port) || S.port };
+      S.port = S.addr.port;
+      S.share = {
+        shareId: meta.shareId, collection: meta.collection, pass: '',
+        readonly: !!meta.readonly, token: meta.token, path: meta.path, ck: null
+      };
+      S.messages = await loadMessages(sid);
+      S.versions = (await readJson(spath(sid, 'versions/index.json'))) || [];
+      S.resume = null;
+      startInboxPolling();
+      say('ok', '已继续分享（' + (host === '127.0.0.1' ? '只本机可见' : S.addr.ip + ':' + S.port) +
+        '）。口令不落盘，审投稿时会再问你一次。');
+    } catch (e) { say('err', errText(e)); } finally { busy(false); }
+  }
+
+  async function doForget() {
+    if (!S.resume) return;
+    var sure = await askYes('结束「' + S.resume.collection + '」这个分享？\n\n' +
+      '只关掉分享入口，不会删你的 .http 文件。', { title: '结束分享', okText: '结束' });
+    if (!sure) return;
+    var sid = S.resume.shareId;
+    try {
+      var sp = spath(sid, 'share.json');
+      var sj = await readJson(sp);
+      if (sj) { sj.stopped = true; await writeSecretJson(sp, sj); }
+      var idx = await readJson(joinPath(S.root, 'index.json'));
+      if (idx && idx.shares) {
+        idx.shares = idx.shares.filter(function (x) { return x.shareId !== sid; });
+        await writeJson(joinPath(S.root, 'index.json'), idx);
+      }
+      S.resume = null;
+      S.messages = [];
+      S.versions = [];
+      say('info', '已结束。对方手上的副本还在，只是连不上你了。');
+    } catch (e) { say('err', errText(e)); }
+  }
+
   async function doStopShare() {
     if (!S.share) return;
     busy(true);
@@ -1087,7 +1254,7 @@
       /* 标记 stopped：别人再连会拿到 410，而不是默默连不上 */
       var sp = joinPath(joinPath(S.root, S.share.shareId), 'share.json');
       var sj = await readJson(sp);
-      if (sj) { sj.stopped = true; await writeJson(sp, sj); }
+      if (sj) { sj.stopped = true; await writeSecretJson(sp, sj); }
       var idx = await readJson(joinPath(S.root, 'index.json'));
       if (idx && idx.shares) {
         idx.shares = idx.shares.filter(function (x) { return x.shareId !== S.share.shareId; });
@@ -1095,6 +1262,7 @@
       }
       S.running = false;
       S.share = null;
+      S.resume = null;
       S.addr = null;
       S.messages = [];
       S.preview = null;
@@ -1184,6 +1352,14 @@
       var okSig = await SG.verifyJson(owner.publicJwk, members, members.sig, crypto);
       if (!okSig) { say('err', '名单签名对不上，可能被改过'); return; }
 
+      /* 分享码里带了公钥指纹（fp）就必须对得上：它是唯一能证明「名单里的这把公钥
+         就是发码给我的人」的东西。以前解析出来直接扔了。 */
+      if (a.fp && String(owner.fingerprint || '').slice(0, String(a.fp).length) !== String(a.fp)) {
+        say('err', '分享码里的公钥指纹和名单里的对不上 —— 可能被换了公钥。先跟对方核对尾号 ' +
+          ID.shortFp(owner.fingerprint) + ' 再重试。');
+        return;
+      }
+
       /* 拉最新版本 */
       var st = await httpJson('GET', base + '/_wpa/state?shareId=' + encodeURIComponent(s.shareId),
         { 'X-WPA-Token': token });
@@ -1197,6 +1373,11 @@
       var pairKey = await SG.pairKey(pass, SG._unb64(info.data.salt), info.data.iterations, crypto);
       var ck = await SG.contentKey(pairKey, crypto);
       var text = await SG.decryptBody(ck, snap.data.body, crypto);
+
+      /* 解密只是「字节能解开」，不代表「这是所有者写的那一版」。
+         拿到公钥之后必须再把签名和正文哈希对一遍（docs §5.3）。 */
+      var bad = await verifySnapshot(owner.publicJwk, snap.data, text, owner.userId);
+      if (bad) { say('err', bad); return; }
 
       /* 落副本：给对方一个**文件夹**，里面是我自己那一份。
          为什么是文件夹而不是单个文件：这里是我的工作区，同一套接口我可能想拆几个文件试；
@@ -1232,6 +1413,10 @@
         title: members.collection || (safeBase + '.http'),
         ownerName: owner.name || S.near.name,
         ownerId: owner.userId,
+        /* 所有者的公钥要留在本地：以后每一次拉版本都靠它验签。
+           以前只存了 pairKey —— 能让字节解开，但没法判断这版是谁写的。 */
+        ownerJwk: owner.publicJwk,
+        ownerFp: owner.fingerprint || '',
         addr: S.near.addr,
         baseSeq: seq,
         token: token,
@@ -1247,7 +1432,7 @@
       var reg = (await readJson(joinPath(S.root, 'copies.json'))) || { copies: [] };
       reg.copies = (reg.copies || []).filter(function (c) { return c.shareId !== s.shareId; });
       reg.copies.push(copy);
-      await writeJson(joinPath(S.root, 'copies.json'), reg);
+      await writeSecretJson(joinPath(S.root, 'copies.json'), reg);
       S.copies = reg.copies;
 
       /* 记地址簿 */
@@ -1257,7 +1442,7 @@
         port: Number((S.near.addr || '').split(':')[1]) || DEFAULT_PORT,
         addrVer: 1, verified: true
       }, Date.now()).info;
-      await writeJson(identityPath(), S.me);
+      await writeSecretJson(identityPath(), S.me);
 
       /* 挂进侧栏「共享」分组 */
       await registerToSidebar(path);
@@ -1319,6 +1504,8 @@
 
       var ck = await SG.contentKey(SG._unb64(c.pairKey), crypto);
       var text = await SG.decryptBody(ck, snap.data.body, crypto);
+      var bad = await verifySnapshot(c.ownerJwk, snap.data, text, c.ownerId);
+      if (bad) { say('err', bad); return; }
 
       var local = '';
       try { local = await readText(c.path); } catch (e) { }
@@ -1362,7 +1549,35 @@
     var reg = await readJson(joinPath(S.root, 'copies.json'));
     if (!reg) return;
     reg.copies = (reg.copies || []).map(function (x) { return x.shareId === c.shareId ? c : x; });
-    await writeJson(joinPath(S.root, 'copies.json'), reg);
+    await writeSecretJson(joinPath(S.root, 'copies.json'), reg);
+  }
+
+  /**
+   * 拉到一个版本之后的三道检查：作者是不是所有者、签名对不对、正文哈希对不对。
+   *
+   * 这三道以前一道都没做 —— 只要配对容器解得开，中间人（或者任何一个成员）
+   * 换掉 /_wpa/snapshot 的响应就能把任意内容塞进别人的文件。发布说明里写的
+   * 「之后不再信任网络，只信签名」就是靠这里兑现的。
+   *
+   * @returns {string} 空串表示通过；否则是给人看的错误原因
+   */
+  async function verifySnapshot(ownerJwk, snap, text, expectOwnerId) {
+    var meta = (snap && snap.meta) || {};
+    if (expectOwnerId && meta.authorId && String(meta.authorId) !== String(expectOwnerId)) {
+      return '这一版不是分享者写的（署名 ' + (meta.author || '未知') + '），已丢弃';
+    }
+    if (!ownerJwk) {
+      return '这个副本是旧版本接收的，本地没存对方公钥，没法验签 —— 删掉后重新接收一次即可';
+    }
+    if (!meta.sig) return '这一版没有签名，无法确认是谁写的，已丢弃';
+    var ok = false;
+    try { ok = await SG.verifyJson(ownerJwk, meta, meta.sig, crypto); } catch (e) { ok = false; }
+    if (!ok) return '版本签名对不上（内容可能被替换过），已丢弃';
+    if (meta.bodySha) {
+      var sha = (await SG._sha256Hex(new TextEncoder().encode(text), crypto)).slice(0, 16);
+      if (sha !== meta.bodySha) return '正文和签名里的哈希对不上（内容被改过），已丢弃';
+    }
+    return '';
   }
 
   /* ===================== inbox 轮询（收别人的锁与提交） ===================== */
@@ -1561,9 +1776,14 @@
   async function applyJoin(sid, item, body) {
     var uid = String(body.userId || '');
     var jwk = body.publicJwk;
-    var name = String(body.name || '').slice(0, 40);
+    /* 昵称是对方给的，会被写进 members.json、再被拼进 `# ====== X 的提交 ======`。
+       换行/控制字符必须在这里剥掉，否则一条 "张三\n### 我的请求" 就能伪造段落分隔。 */
+    var name = CO.cleanName(body.name, '成员').slice(0, 40);
     if (!uid || !jwk || !jwk.kty) {
       return { status: 400, code: 'E_BAD_IDENTITY', message: '加入请求没带 userId 或公钥' };
+    }
+    if (!S.key) {
+      return { status: 503, code: 'E_UI_OFFLINE', message: '分享者的身份没解锁，暂时不能加人' };
     }
 
     var params = sigParamsOf(item, uid);
@@ -1680,7 +1900,7 @@
   /* ===================== 副本侧：锁与提交 ===================== */
 
   function saveCopies() {
-    return writeJson(joinPath(S.root, 'copies.json'), { copies: S.copies });
+    return writeSecretJson(joinPath(S.root, 'copies.json'), { copies: S.copies });
   }
 
   function copyById(i) { return S.copies[i]; }
@@ -1817,6 +2037,8 @@
       if (snap.status !== 200 || !snap.data) { say('err', '拉这个版本失败（' + snap.status + '）'); return; }
       var ck = await SG.contentKey(SG._unb64(c.pairKey), crypto);
       var text = await SG.decryptBody(ck, snap.data.body, crypto);
+      var bad = await verifySnapshot(c.ownerJwk, snap.data, text, c.ownerId);
+      if (bad) { say('err', bad); return; }
       await writeText(c.path, text);
       c.lastText = text;
       await saveCopies();
@@ -1837,8 +2059,10 @@
     var reg = await readJson(joinPath(S.root, 'copies.json'));
     S.copies = (reg && reg.copies) || [];
 
-    /* 上次分享过的：把服务拉起来（登录后常驻），并把消息中心接回来。
-       口令不落盘，所以重启后 pass 是空的 —— 先让面板能看，真要审投稿再问一次口令。 */
+    /* 上次分享过、而且没点「停止分享」的：**只把界面接回来，不自己起服务**。
+       以前这里直接 share/start(0.0.0.0:8787)，等于插件一启动就往整个局域网开了
+       一个端口，用户完全不知道 —— 端口、监听地址都不该由上一次的会话替这一次决定。
+       现在显示一张「继续上次的分享」卡片，点了才起，起的时候才问绑哪个地址。 */
     if (S.me) {
       var idx = await readJson(joinPath(S.root, 'index.json'));
       var live = idx && idx.shares && idx.shares.length;
@@ -1847,22 +2071,9 @@
         try {
           var meta = await readJson(spath(last.shareId, 'share.json'));
           if (meta && !meta.stopped) {
-            S.share = {
-              shareId: meta.shareId, collection: meta.collection, pass: '',
-              readonly: !!meta.readonly, token: meta.token, path: meta.path, ck: null
-            };
-            S.messages = await loadMessages(meta.shareId);
-            S.versions = (await readJson(spath(meta.shareId, 'versions/index.json'))) || [];
+            S.resume = { shareId: meta.shareId, collection: meta.collection, readonly: !!meta.readonly };
           }
         } catch (e) { }
-        try {
-          var st = await call('share/start', { host: '0.0.0.0', port: S.port, root: S.root });
-          S.running = !!(st && st.running);
-          S.mockShared = !!(st && st.shared);
-          S.addr = { ip: (st && st.ip) || '127.0.0.1', port: (st && st.port) || S.port };
-          S.port = S.addr.port;
-          if (S.running) startInboxPolling();
-        } catch (e) { /* 端口被占：等用户手动开分享 */ }
       }
     }
   }

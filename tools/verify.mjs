@@ -9,11 +9,12 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const VERSION = '1.2.4';
+const VERSION = '1.2.5';
 let pass = 0;
 function ok(name, fn) { fn(); pass++; console.log('  ok  ' + name); }
 function read(p) { return fs.readFileSync(path.join(root, p), 'utf8'); }
 function assert(c, m) { if (!c) throw new Error(m); }
+function uiFiles() { return fs.readdirSync(path.join(root, 'ui')).filter((f) => f.endsWith('.js')).map((f) => 'ui/' + f); }
 
 ok(`manifest.json 是合法 JSON 且版本为 ${VERSION}`, () => {
   const m = JSON.parse(read('manifest.json'));
@@ -1431,7 +1432,8 @@ ok('采纳才写 A，且只往后追加', () => {
   const cl = read('ui/lan-collab.js');
   const acc = lp.slice(lp.indexOf('async function doAccept'), lp.indexOf('async function doReject'));
   assert(/CO\.appendBlock/.test(acc), '采纳要走统一的追加函数');
-  assert(/await writeText\(S\.share\.path, next\)/.test(acc), '采纳才写 A');
+  assert(/await writeText\(S\.share\.path, next, \{ atomic: true \}\)/.test(acc),
+    '采纳才写 A，且要原子写（写到一半崩了不能留半个文件）');
   /* 落盘顺序：先文件、再 seq、最后消息置终态。反过来崩了就永久丢内容。 */
   assert(acc.indexOf('writeText(S.share.path') < acc.indexOf('msgDecide'), '先写文件再置终态');
   assert(/appendBlock\(aText, block, author, ts\)/.test(cl), '追加要独立成纯函数');
@@ -1535,6 +1537,161 @@ ok('端口开着 ≠ mock 能用', () => {
   assert(/const PORT_DEFAULT: u16 = 8787/.test(read('backend/src/share.rs')), 'share 默认端口要跟 mock 一致');
   assert(/ensure\(bind_host, want\)/.test(read('backend/src/share.rs')) || /gateway::ensure/.test(read('backend/src/share.rs')), 'share 要复用端口而不是抢占');
   assert(/共用监听/.test(gw), 'gateway 的注释里要写清共用语义');
+});
+
+/* ===================== 1.2.5 安全复审（t8y2 的六条阻塞项） ===================== */
+
+ok('渲染层：外部文本不进 innerHTML（存储型 XSS 的第一道门）', () => {
+  const core = read('ui/core.js');
+  assert(/const el = \(tag, cls, text\) =>/.test(core), 'el 的第三参要叫 text');
+  assert(/if \(text != null\) n\.textContent = String\(text\)/.test(core), 'el 必须写 textContent');
+  assert(/const elH = \(tag, cls, html\) =>/.test(core), '需要真标记的地方要有 elH');
+  assert(/t\.textContent = String\(text == null/.test(core), 'toast 必须写 textContent');
+  assert(!/toast\(html\)/.test(core), 'toast 的参数不该再叫 html');
+  /* 任何 toast / el 调用里都不允许再拼标记或手动 esc（会双重转义） */
+  const bad = [];
+  for (const f of uiFiles()) {
+    const src = read(f);
+    src.split(/\r?\n/).forEach((line, i) => {
+      if (!/toast\(|el\(/.test(line)) return;
+      if (/^\s*(\/\/|\*)/.test(line)) return;
+      if (/toast\([^)]*<\/?[a-z]/.test(line)) bad.push(f + ':' + (i + 1) + ' toast 里拼了标签');
+      if (/toast\([^)]*esc\(/.test(line)) bad.push(f + ':' + (i + 1) + ' toast 里手动 esc（textContent 会再转一次）');
+    });
+  }
+  assert(!bad.length, bad.slice(0, 5).join(' | '));
+  /* 关键调用点：multipart 的文件名是别人给的，必须走文本 */
+  assert(/el\('span','mp-file-name', r\.v\?\(r\.filename/.test(read('ui/app.js')),
+    'multipart 文件名要用 el（文本），不能用 elH');
+});
+
+ok('默认口令不可离线爆破（这是唯一能让 token 泄露的路径）', () => {
+  const lp = read('ui/lan-page.js');
+  assert(!/function newPass\(\) \{\s*var w = WORDS/.test(lp), '词表 + 4 位数字只有 17.7 bit');
+  assert(!/Math\.random/.test(lp.split('function newPass')[1].split('function shortTime')[0]),
+    '口令必须用 crypto.getRandomValues，不能用 Math.random');
+  assert(/PASS_ALPHABET/.test(lp) && /getRandomValues\(b\)/.test(lp), '口令要从 CSPRNG 取');
+  assert(/PASS_ALPHABET = '23456789abcdefghjkmnpqrstuvwxyz'/.test(lp), '32 个符号 = 5 bit/字符');
+  assert(/var b = new Uint8Array\(20\)/.test(lp), '20 个字符 ≈ 100 bit');
+  /* pair-info 是口令密文的出口，必须限速 */
+  const sh = read('backend/src/share.rs');
+  assert(/RATE_PAIR/.test(sh) && /rate_ok\(&peer_ip, "pair", RATE_PAIR\)/.test(sh), 'pair-info 要限速');
+  assert(/fn rate_ok\(/.test(sh), '要有每 IP 的窗口计数');
+});
+
+ok('签名真的覆盖正文，且接收方真的验签', () => {
+  const sg = read('ui/lan-sign.js');
+  assert(/bodyBytes = p\.body;/.test(sg), 'canonicalRequest 要接受调用方传的 body');
+  assert(/safeIter/.test(sg) && /KDF_MIN/.test(sg) && /KDF_MAX/.test(sg),
+    'openPair 不能无条件信任对方给的 iterations');
+  const lp = read('ui/lan-page.js');
+  assert(/async function verifySnapshot\(/.test(lp), '要有统一的快照校验');
+  assert(/meta\.bodySha/.test(lp) && /verifyJson\(ownerJwk, meta, meta\.sig/.test(lp),
+    '要验 meta.sig 并核对 bodySha');
+  const n = (lp.match(/verifySnapshot\(/g) || []).length;
+  assert(n >= 4, '接收 / 拉取 / 取回三处都要调（当前 ' + n + ' 处）');
+  assert(/ownerJwk: owner\.publicJwk/.test(lp), 'copies.json 要存所有者公钥');
+  assert(/a\.fp &&/.test(lp) && /公钥指纹/.test(lp), 'wpa:// 码里的 fp 要真的比对');
+});
+
+ok('分享停了就什么都不回（不再泄露昵称/集合名/配对密文）', () => {
+  const sh = read('backend/src/share.rs');
+  const head = sh.split('pub fn handle(')[1] || '';
+  const gate = head.indexOf('st.running.load(Ordering::SeqCst)');
+  const ping = head.indexOf('"/_wpa/ping"');
+  assert(gate > 0 && ping > gate, 'running 检查必须排在所有端点之前');
+  assert(/E_ENDED/.test(head.slice(0, ping)), '停止后要回 410 E_ENDED');
+  /* 分享端点的响应不需要给浏览器读 */
+  const send = sh.split('fn send(')[1] || '';
+  assert(!/head\.push\(\"Access-Control-Allow-Origin/.test(send),
+    '分享响应不该带 ACAO：UI 走 Rust，给了只会方便别的网页读');
+});
+
+ok('分享停掉后绑定地址要缩回去', () => {
+  const gw = read('backend/src/gateway.rs');
+  assert(/fn narrow_to_mock\(/.test(gw), '只剩 mock 时要把 0.0.0.0 缩回回环');
+  assert(/if share::is_running\(\) \{\s*return;/.test(gw), 'share 还在跑就不能缩/停');
+  assert(/mock::want_host\(\)/.test(gw) && /pub fn want_host\(\)/.test(read('backend/src/mock.rs')),
+    'mock 要能说出自己想要的暴露面');
+});
+
+ok('重启后不静默开端口', () => {
+  const lp = read('ui/lan-page.js');
+  const boot = lp.split('async function boot()')[1].split('function errText')[0];
+  assert(!/call\('share\/start'/.test(boot), 'boot 里不能再自动 share/start');
+  assert(/S\.resume = \{/.test(boot), '要记下「上次没停」的分享，等用户点');
+  assert(/id="lpResume"/.test(lp) && /function doResume\(/.test(lp), '要有显式的「继续分享」按钮');
+  assert(/id="lpHost"/.test(lp) && /BINDS/.test(lp), '起分享时要能选监听地址');
+  assert(/host: host, port: port/.test(lp), 'share/start 要用用户选的地址');
+});
+
+ok('未认证的连接不能把进程拖死', () => {
+  const w = read('backend/src/wire.rs');
+  assert(/MAX_LINE_BYTES/.test(w) && /fn read_line_capped/.test(w), '单行必须有上限');
+  assert(!/vec!\[0u8; len\]/.test(w), '不能按 Content-Length 预先分配');
+  assert(/max_body_for: F|max_body_for\(&path\)/.test(w) || /F: Fn\(&str\) -> usize/.test(w),
+    'body 上限要按路径决定');
+  const gw = read('backend/src/gateway.rs');
+  assert(/set_read_timeout\(Some\(IO_TIMEOUT\)\)/.test(gw), '要设读超时');
+  const dispatch = gw.split('fn dispatch(')[1].split('fn max_body_for')[0];
+  assert(dispatch.indexOf('set_read_timeout') < dispatch.indexOf('wire::read_request('),
+    '超时必须设在读请求之前');
+  assert(/CONN_MAX/.test(gw) && /reject_busy\(/.test(gw), '并发连接要有上限');
+  const sh = read('backend/src/share.rs');
+  assert(/INBOX_MAX/.test(sh) && /E_BUSY/.test(sh), 'inbox 要有配额');
+  assert(/fn prune_commits\(/.test(sh) && /prune_commits\(&cdir\)/.test(sh), 'commits 要清理');
+});
+
+ok('秘密文件 0600 + 原子落盘', () => {
+  const m = read('backend/src/main.rs');
+  assert(/"http\/writeSecret" => handle_write_secret/.test(m), '要注册 http/writeSecret');
+  const atom = m.split('fn write_atomic(')[1].split('fn handle_write_file')[0];
+  assert(/mode\(0o600\)/.test(atom), 'Unix 上要 0600');
+  assert(/fs::rename\(&tmp, path\)/.test(atom), '要先写临时文件再 rename');
+  const fn = m.split('fn handle_write_secret(')[1].split('fn handle_stat_file')[0];
+  assert(/write_atomic\(&path, content\.as_bytes\(\), true\)/.test(fn), '秘密文件必须走 0600 原子写');
+  assert(/params\.get\("atomic"\)/.test(m), '普通写入要支持 atomic 参数（采纳投稿时用）');
+  const lp = read('ui/lan-page.js');
+  assert(/function writeSecretJson\(/.test(lp), 'UI 要有 0600 专用写入');
+  assert(/writeSecretJson\(identityPath\(\)/.test(lp), 'identity.json 要走 writeSecret');
+  assert(/function loadIdentity[\s\S]{0,900}identityBroken/.test(lp),
+    '身份文件坏了要报出来，不能当「没有身份」');
+});
+
+ok('mock 的 CORS 不再对公网页面开放本机', () => {
+  const mk = read('backend/src/mock.rs');
+  assert(/fn origin_allowed\(/.test(mk), '要按来源判断');
+  assert(/Access-Control-Allow-Private-Network: true/.test(mk), 'PNA 只在来源本身在内网时给');
+  const fn = mk.split('fn cors_headers(')[1].split('fn status_text')[0];
+  assert(/if origin\.is_empty\(\)/.test(fn) && /else if origin_allowed\(&origin\)/.test(fn),
+    '有 Origin 时要走白名单，不能无条件 *');
+});
+
+ok('pending/commits 的文件名不能带路径分隔符', () => {
+  const lp = read('ui/lan-page.js');
+  const fn = lp.split('function newToken()')[1].split('function newShareId')[0];
+  assert(!/SG\._b64/.test(fn), 'base64 里的 / 会多创建一级目录，且被 safe_id 判非法');
+  assert(/toString\(16\)/.test(fn), 'token 要用十六进制');
+  const sh = read('backend/src/share.rs');
+  assert(/fn safe_id/.test(sh), '服务端仍要校验 id 字符集');
+});
+
+ok('加入时的昵称不能带换行（会伪造分隔注释）', () => {
+  const lp = read('ui/lan-page.js');
+  assert(/CO\.cleanName\(body\.name/.test(lp), 'applyJoin 要清洗名字');
+  const co = read('ui/lan-collab.js');
+  assert(/function cleanName\(/.test(co), '清洗函数在 collab 里（有单测）');
+  assert(/cleanName\(author\)/.test(co), 'appendBlock 写分隔注释前也要清一次');
+});
+
+ok('采纳前把「这段内容会做什么」摆出来', () => {
+  const co = read('ui/lan-collab.js');
+  assert(/function scanBody\(/.test(co), '要有 scanBody');
+  assert(co.indexOf('var re = /^\\s*<\\s+') >= 0, '要能识别 < 路径');
+  const lp = read('ui/lan-page.js');
+  assert(/warns: CO\.scanBody\(/.test(lp), '预览时要算好警告');
+  assert(/这段内容在你的文件里会做什么/.test(lp), '要在界面上显示');
+  assert(/aSha/.test(lp) && /在你预览之后被改过/.test(lp), '预览后文件变了要拦下来');
 });
 
 console.log('\n' + pass + ' checks passed');

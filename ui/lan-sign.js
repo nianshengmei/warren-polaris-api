@@ -19,6 +19,10 @@
   var SALT_LEN = 16;
   var IV_LEN = 12;
   var KDF_ITER = 200000;
+  /* 配对容器里的 iterations 是对方给的，PBKDF2 的代价完全由它决定：
+     传 10^9 就是一次点击卡死几分钟。只接受这个区间内的值。 */
+  var KDF_MIN = 50000;
+  var KDF_MAX = 1000000;
   var HKDF_INFO = 'wpa-share-v1';
 
   function pickCrypto(c) {
@@ -90,7 +94,11 @@
    */
   async function canonicalRequest(p, c) {
     var C = pickCrypto(c);
+    /* 调用方一直传的是 `body`（明文串），而这里原先只认 `bodyBytes`。结果每个请求
+       都对空串算 sha256 —— 签名照样能验过，但正文可以随便换。两个名字都收，
+       `bodyBytes` 优先。这个字段名对不上曾经让整套签名形同虚设，测试里钉死了。 */
     var bodyBytes = p.bodyBytes;
+    if (bodyBytes === undefined || bodyBytes === null) bodyBytes = p.body;
     if (bodyBytes === undefined || bodyBytes === null) bodyBytes = new Uint8Array(0);
     if (typeof bodyBytes === 'string') bodyBytes = enc(bodyBytes);
     var bodyHash = await sha256Hex(bodyBytes, C);
@@ -268,6 +276,15 @@
     return new Uint8Array(bits);
   }
 
+  /** iterations 来自对方，必须夹在区间里：10^9 次 PBKDF2 能把界面卡死几分钟。 */
+  function safeIter(v) {
+    var n = Number(v);
+    if (!isFinite(n) || n < KDF_MIN || n > KDF_MAX) {
+      throw new Error('E_BAD_SEALED: 配对数据的迭代次数超出允许范围');
+    }
+    return Math.floor(n);
+  }
+
   async function sealWithKey(keyBytes, plaintext, c) {
     var C = pickCrypto(c);
     var iv = new Uint8Array(IV_LEN);
@@ -298,7 +315,7 @@
     var C = pickCrypto(c);
     var salt = keep && keep.salt ? unb64(keep.salt) : new Uint8Array(SALT_LEN);
     if (!(keep && keep.salt)) C.getRandomValues(salt);
-    var iter = (keep && keep.iterations) || KDF_ITER;
+    var iter = (keep && keep.iterations) ? safeIter(keep.iterations) : KDF_ITER;
     var key = await pairKey(pass, salt, iter, C);
     var sealed = await sealWithKey(key, plaintext, C);
     return { salt: b64(salt), iv: sealed.iv, ct: sealed.ct, iterations: iter };
@@ -308,7 +325,7 @@
   async function openPair(pass, box, c) {
     var C = pickCrypto(c);
     if (!box || !box.salt || !box.ct) throw new Error('E_BAD_SEALED: 配对数据不完整');
-    var key = await pairKey(pass, unb64(box.salt), box.iterations || KDF_ITER, C);
+    var key = await pairKey(pass, unb64(box.salt), safeIter(box.iterations || KDF_ITER), C);
     try {
       return await openWithKey(key, box, C);
     } catch (e) {
@@ -339,6 +356,8 @@
     NONCE_TTL: NONCE_TTL,
     CLOCK_SKEW: CLOCK_SKEW,
     KDF_ITER: KDF_ITER,
+    KDF_MIN: KDF_MIN,
+    KDF_MAX: KDF_MAX,
     canonicalQuery: canonicalQuery,
     canonicalRequest: canonicalRequest,
     canonicalJson: canonicalJson,

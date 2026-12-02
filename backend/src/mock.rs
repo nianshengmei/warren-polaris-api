@@ -224,6 +224,12 @@ pub fn is_running() -> bool {
     state().running.load(Ordering::SeqCst)
 }
 
+/// mock 自己希望的绑定地址（start 时声明的那个）。
+/// gateway 在分享停掉、只剩 mock 时用它决定要不要把 0.0.0.0 缩回回环。
+pub fn want_host() -> String {
+    state().host.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 pub fn stop() -> Value {
     /* 只关自己的开关；监听是共用的，得等分享也停了才还端口。 */
     mark_stopped();
@@ -431,7 +437,42 @@ fn write_head(stream: &mut TcpStream, head: &[String]) {
     write_all(stream, buf.as_bytes());
 }
 
+/// 浏览器页面的来源是否「跟这台机器同处内网」。
+///
+/// 以前一律 `Allow-Origin: *` + `Allow-Private-Network: true`：互联网上任何一个
+/// 网页都能 fetch `http://127.0.0.1:8787/...`（PNA 就是干这个的），读走 mock 的响应，
+/// 还能用 404 提示把本机 mock 有哪些路由探出来。mock 是给开发者自测用的，
+/// 没有理由对公网页面开放。
+fn origin_allowed(origin: &str) -> bool {
+    let rest = match origin.split_once("://") {
+        Some((_, r)) => r,
+        None => return false,
+    };
+    let host = rest.split('/').next().unwrap_or("");
+    // 去掉端口；IPv6 的 [::1]:8787 也要能处理
+    let host = if let Some(end) = host.rfind(']') {
+        &host[..=end]
+    } else {
+        host.split(':').next().unwrap_or("")
+    };
+    let h = host.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
+    if h == "localhost" || h.ends_with(".local") {
+        return true;
+    }
+    match h.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(v4)) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        Ok(std::net::IpAddr::V6(v6)) => v6.is_loopback(),
+        Err(_) => false,
+    }
+}
+
 fn cors_headers(req: &Req) -> Vec<String> {
+    let origin = req
+        .headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("origin"))
+        .map(|(_, v)| v.clone())
+        .unwrap_or_default();
     // 回显请求的 Access-Control-Request-Headers 比写死更宽容：
     // 前端带 Authorization / X-Whatever 时不会被预检拦下。
     let asked = req
@@ -440,14 +481,24 @@ fn cors_headers(req: &Req) -> Vec<String> {
         .find(|(k, _)| k.eq_ignore_ascii_case("access-control-request-headers"))
         .map(|(_, v)| v.clone())
         .unwrap_or_else(|| "*".to_string());
-    vec![
-        "Access-Control-Allow-Origin: *".to_string(),
+    let mut out: Vec<String> = vec![
         "Access-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS".to_string(),
         format!("Access-Control-Allow-Headers: {}", asked),
         "Access-Control-Expose-Headers: *".to_string(),
-        "Access-Control-Allow-Private-Network: true".to_string(),
         "Access-Control-Max-Age: 86400".to_string(),
-    ]
+    ];
+    if origin.is_empty() {
+        /* 非浏览器（curl / Postman / 另一个进程）：CORS 对它没有意义，
+           给 * 只是为了让习惯性检查的人不困惑。 */
+        out.insert(0, "Access-Control-Allow-Origin: *".to_string());
+    } else if origin_allowed(&origin) {
+        out.insert(0, format!("Access-Control-Allow-Origin: {}", origin));
+        out.push("Vary: Origin".to_string());
+        /* PNA 只在来源本身就在内网时才给：它解决的是「内网页面访问内网服务」，
+           不是「公网页面访问本机」。 */
+        out.push("Access-Control-Allow-Private-Network: true".to_string());
+    }
+    out
 }
 
 fn status_text(code: u16) -> &'static str {

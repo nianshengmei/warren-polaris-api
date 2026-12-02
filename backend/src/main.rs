@@ -52,6 +52,7 @@ mod wire;
 use std::collections::HashMap;
 use std::fs;
 use std::io::Read as _;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
@@ -87,6 +88,7 @@ impl PluginHandler for PolarisApi {
             "http/listFiles" => handle_list_files(params),
             "http/readFile" => handle_read_file(params),
             "http/writeFile" => handle_write_file(params),
+            "http/writeSecret" => handle_write_secret(params),
             "http/statFile" => handle_stat_file(params),
             "http/deleteFile" => handle_delete_file(params),
             "http/renameFile" => handle_rename_file(params),
@@ -304,9 +306,55 @@ fn read_json_or_null(path: &Path) -> Value {
     }
 }
 
+/// 原子写：先写同目录临时文件再 rename。
+///
+/// rename 在同一分区上是原子的，读者要么看到旧内容、要么看到新内容，绝不会看到
+/// 写了一半的 JSON。采纳投稿时用在这里：这一步既改用户的 `.http`，也改版本快照，
+/// 中途崩掉留下半个文件是最难擦的屁股。
+fn write_atomic(path: &Path, bytes: &[u8], mode600: bool) -> std::io::Result<()> {
+    let mut tmp = path.to_path_buf();
+    tmp.set_file_name(format!(
+        ".{}.{}.tmp",
+        path.file_name()
+            .map(|x| x.to_string_lossy().to_string())
+            .unwrap_or_else(|| "file".to_string()),
+        now_millis()
+    ));
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        if mode600 {
+            opts.mode(0o600);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = mode600;
+    let mut f = opts.open(&tmp)?;
+    f.write_all(bytes)?;
+    let _ = f.sync_all();
+    drop(f);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if mode600 {
+            let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+        }
+    }
+    match fs::rename(&tmp, path) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            Err(e)
+        }
+    }
+}
+
 /// 写回一个文本文件（.http 编辑器保存 / 自动保存）。只处理 UTF-8 文本，不写二进制。
 /// 参数：path（绝对路径）、content（UTF-8 文本）、backup（可选 true，覆盖前留一份 .bak）、
-///       noClobber（可选 true，目标已存在时不写、返回 exists:true，供 UI 换名重试）
+///       noClobber（可选 true，目标已存在时不写、返回 exists:true，供 UI 换名重试）、
+///       atomic（可选 true，先写临时文件再 rename —— 采纳投稿改 A 时用）
 fn handle_write_file(params: Value) -> Result<Value, PluginError> {
     let p = param_str(&params, "path").ok_or_else(|| PluginError::new(-32602, "缺少 path"))?;
     let content = param_str(&params, "content").ok_or_else(|| PluginError::new(-32602, "缺少 content"))?;
@@ -341,7 +389,11 @@ fn handle_write_file(params: Value) -> Result<Value, PluginError> {
         }
     }
 
-    fs::write(&path, content.as_bytes()).map_err(|e| io_err("写入文件失败", e))?;
+    if params.get("atomic").and_then(Value::as_bool).unwrap_or(false) {
+        write_atomic(&path, content.as_bytes(), false).map_err(|e| io_err("写入文件失败", e))?;
+    } else {
+        fs::write(&path, content.as_bytes()).map_err(|e| io_err("写入文件失败", e))?;
+    }
 
     Ok(json!({
         "path": path.to_string_lossy().to_string(),
@@ -353,8 +405,33 @@ fn handle_write_file(params: Value) -> Result<Value, PluginError> {
     }))
 }
 
-/// 轻量 stat：不读内容，只回是否存在与**毫秒级**修改时间。
-/// 段落级写回靠它做冲突检测（listFiles 的 modified 只有秒级，不够判「刚被人改过」）。
+/// 写一个「只有本机能读」的文件：身份私钥的密文、副本的 token / pairKey。
+///
+/// 和 http/writeFile 有三处不同，都是为了不让秘密文件躺在 0644 上：
+///   1. Unix 上用 0600 打开（不是先写再 chmod，中间没有可读窗口）；
+///   2. 先写同目录临时文件再 rename —— 写一半断电不会留下半个 JSON，
+///      下次启动也不会把「坏档」当成「没有身份」；
+///   3. Windows 没有 chmod 语义，靠用户目录的默认 ACL，这里只保证不比原来宽。
+fn handle_write_secret(params: Value) -> Result<Value, PluginError> {
+    let p = param_str(&params, "path").ok_or_else(|| PluginError::new(-32602, "缺少 path"))?;
+    let content = param_str(&params, "content").ok_or_else(|| PluginError::new(-32602, "缺少 content"))?;
+    let path = PathBuf::from(p);
+    if let Some(dir) = path.parent() {
+        if !dir.as_os_str().is_empty() {
+            fs::create_dir_all(dir).map_err(|e| io_err("创建目录失败", e))?;
+        }
+    }
+    write_atomic(&path, content.as_bytes(), true).map_err(|e| io_err("写入文件失败", e))?;
+
+    Ok(json!({
+        "path": path.to_string_lossy().to_string(),
+        "written": true,
+        "size": content.len() as u64,
+        "modified": now_millis(),
+    }))
+}
+
+/// 轻量 stat：不读内容，只回是否存在与**毫秒级**修改时间。/// 段落级写回靠它做冲突检测（listFiles 的 modified 只有秒级，不够判「刚被人改过」）。
 fn handle_stat_file(params: Value) -> Result<Value, PluginError> {
     let p = param_str(&params, "path").ok_or_else(|| PluginError::new(-32602, "缺少 path"))?;
     let path = PathBuf::from(p);

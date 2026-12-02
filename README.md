@@ -14,6 +14,17 @@ DBX 插件 `com.warren.polaris.api` —— API 请求客户端（Rust sidecar �
 
 **v1.0.0：第一个正式版** —— 功能收口。这一版把侧栏顶部那排看不懂的图标（＋ / ↻ / ↧ / ↥）全删了，换成「折叠」「展开」两个纯前端开关（只改查看态，不写映射、不动文件）；`# @interface_id` / `# @file_id` 后面那串值改成倾斜 + 淡一档，跟键名拉开层次。另外 0.9.4 的结果文件回收也在里面：每个接口只留最近 10 份。
 
+**v1.2.5：局域网分享的安全修复（商店复审拦下的六条）** —— 1.2.0–1.2.4 的分享功能被逐行审了一遍，问题不是「不太好」，是真能被利用：
+
+- **存储型 XSS**：DOM 辅助函数 `el(tag, cls, html)` 第三参直接写 `innerHTML`，而 multipart 的 `filename`（来自请求体，而请求体可以来自局域网投稿、Postman 导入、别人给的 .http）没转义就传了进去。这个页面持有完整的 `window.dbxPlugin.invoke`——读写文件、发任意 HTTP。现在 `el()` 只写 `textContent`，需要真标记（内联 SVG、高亮 JSON）走显式的 `elH()`，`toast()` 同理，所有传外部文本的调用点都改过了。
+- **默认口令可离线爆破**：原来是「24 个词 × 1000-9999」且用 `Math.random()`，满打满算 21.6 万种（17.7 bit）。现在 20 个字符、`crypto.getRandomValues`（约 100 bit）；`/_wpa/pair-info`（唯一能拿到口令密文的端点）按 IP 限速，分享响应也不再带 CORS 头——别的网页读不到它。
+- **签名没覆盖任何东西**：`canonicalRequest` 读 `bodyBytes`，而所有调用方传的是 `body`，于是每个请求签名都是对空串的哈希：验得过，正文随便换。修好之后接收方真的开始验——`meta.sig` 用 `copies.json` 里存的所有者公钥验、`meta.bodySha` 对着解密后的正文核、作者 id 对一遍、`wpa://` 码里的公钥指纹也对一遍。旧版本收下的副本没有存公钥，会提示重新接收一次。
+- **关了分享还在应声**：`stopped` 只在 token 门禁里检查，而 `/ping` `/whoami` `/pair-info` 走的是免 token 分支，关掉之后照样泄露昵称、集合名和配对密文。现在分享一停，`/_wpa/*` 全部回 `410`；只剩 mock 时监听地址也从 `0.0.0.0` 缩回回环（以前只增不减）。
+- **不再静默自启**：以前只要建过分享，每次启动都会在 `0.0.0.0:8787` 上重开端口。现在「我分享的」里显示一张「继续分享」卡片，点了才起；起的时候能选监听地址，地址记在 `share.json` 里。
+- **未认证也能耗尽资源**：单行读取加了上限（一行不带 CRLF 以前能把 String 撑爆）、body 上限按路径给（分享端点不再跟着 mock 一起开 16 MiB，也不按 `Content-Length` 预分配）、超时设在读第一字节之前、并发连接 128 上限、inbox 200 条配额、`commits/` 只留 500 条。
+
+顺带：对方给的 PBKDF2 `iterations` 先夹区间再用；成员昵称的去换行/控制字符（否则能伪造 `# ====== 的提交` 分隔行）；采纳前把「这段内容在你文件里会做什么」列出来（`< 路径` 会把本机文件当请求体读出去、正文里夹带的 `@var`、你没有的变量、`# @disabled`），并且预览之后文件被改过就拒绝追加，写入改成临时文件 + rename 的原子写；`identity.json` / `copies.json` / `share.json` 走新增的 `http/writeSecret`（Unix 0600、原子落盘），身份文件坏了会明说而不是当作「没有身份」；mock 的 CORS 只回显回环/内网来源，不再对公网页面开 `Allow-Private-Network`；pending/commits 的文件名改成十六进制——以前 base64 里的 `/` 既会多建一级目录、又会被 `safe_id` 判非法，约一半的投稿因此发不出去。
+
 **v1.2.4：修「点了解锁没反应」** —— 局域网面板跑在宿主 `sandbox="allow-scripts"` 的 iframe 里（没有 `allow-modals`），`window.prompt / confirm / alert` 会被浏览器**静默禁用**：不弹框、不报错、也不抛异常。而身份解锁、改口令、改昵称、导入身份、输入分享口令、拒绝理由、强制下发确认、拉取冲突确认、重启后重输分享口令这 9 处都用了原生 `prompt`，于是「解锁」按钮看着能点，函数也进去了，第一行 `window.prompt` 拿到 `null` 就直接 return——什么都不发生。
 
 现在这 9 处全部走 `dialogs.js` 的 DOM 模态框（口令框是 `type=password`，导入身份那种整段 JSON 用多行框，多行框里 Enter 是换行不是确认；取消 / 点背景 / 按 Esc 一律回调 `null`，不会把 await 挂住）。`tools/verify.mjs` 加了静态护栏：`ui/` 下除 `dialogs.js` 外出现原生 `prompt / confirm / alert` 直接判失败。真浏览器回归脚本 `verify-ui/check-unlock.mjs` 盯全链路：建身份 → 刷新回锁 → 点解锁出模态框 → 错口令报错仍锁 → 对口令解锁 → Esc 取消仍锁。上一版这个 bug 没被测出来，是因为 `check-collab.mjs` 用 `page.on('dialog')` 自动 accept，等于把原生弹窗自己点掉了。

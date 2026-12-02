@@ -9,7 +9,14 @@
   const $$ = (s, r = root) => [...r.querySelectorAll(s)];
   const uid = () => 'id' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const el = (tag, cls, html) => { const n = document.createElement(tag); if (cls) n.className = cls; if (html != null) n.innerHTML = html; return n; };
+  /* el 的第三个参数是**文本**，不是 HTML：一律走 textContent。
+     这个页面挂在持有 window.dbxPlugin.invoke 的 iframe 里（读写文件、发任意 HTTP），
+     而文本来源很多是别人给的（Postman 导入的 multipart filename、局域网投稿、
+     响应正文）。以前这里是 innerHTML，一个 filename="<img onerror=...>" 就能拿到完整
+     sidecar 权限。需要真标记（内联 SVG、<br>、高亮后的 JSON）时用 elH，并确保拼进去的
+     东西自己已经 esc 过。 */
+  const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = String(text); return n; };
+  const elH = (tag, cls, html) => { const n = document.createElement(tag); if (cls) n.className = cls; if (html != null) n.innerHTML = html; return n; };
   /* WEBSOCKET 放在最后：它不是 HTTP 方法，但在请求条上占同一个位置（Postman 也这样）。 */
   const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS', 'WEBSOCKET'];
   const bytes = (n) => n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(2) + ' MB';
@@ -47,9 +54,13 @@
   }
   function setIdleMsg(s) { idleMsg = s; }
 
-  function toast(html) {
+  /* toast 只收**纯文本**：调用方里有不少把文件名、错误信息、URL 拼进来的地方，
+     那些都可能来自别人（导入的文件、局域网投稿、服务端返回）。要粗体/图标就直接用
+     ✓ ⚠ 这些字符，不要拼 HTML。 */
+  function toast(text) {
     const t = $('#toast'); if (!t) return;
-    t.innerHTML = html; t.classList.add('show'); clearTimeout(t._t);
+    t.textContent = String(text == null ? '' : text);
+    t.classList.add('show'); clearTimeout(t._t);
     t._t = setTimeout(() => t.classList.remove('show'), 1500);
   }
   async function copy(text, label) {
@@ -59,7 +70,7 @@
       try { document.execCommand('copy'); } catch (_) {}
       ta.remove();
     }
-    toast((label || '已复制') + ' <b>✓</b>');
+    toast((label || '已复制') + ' ✓');
   }
 
   function fmtDate(d) {
@@ -71,5 +82,5 @@
   const BINARY = /^(image|audio|video|font)\/|application\/(octet-stream|pdf|zip|x-)/i;
   function tryJSON(text) { try { return { ok: true, value: JSON.parse(text) }; } catch (e) { return { ok: false }; } }
 
-  window.POLARIS_CORE = { $, $$, uid, esc, el, METHODS, bytes, ms, methodColor, tagColor, tagChip, setStatus, setIdleMsg, toast, copy, fmtDate, BINARY, tryJSON };
+  window.POLARIS_CORE = { $, $$, uid, esc, el, elH, METHODS, bytes, ms, methodColor, tagColor, tagChip, setStatus, setIdleMsg, toast, copy, fmtDate, BINARY, tryJSON };
 })();

@@ -178,6 +178,43 @@ function ok(name, cond, extra) {
   try { await S.openPair('maple-7391', tampered, C); } catch (e) { tamperThrew = /E_BAD_PASS/.test(e.message); }
   ok('密文被改也报 E_BAD_PASS', tamperThrew);
 
+
+  /* ---------- 请求签名的 body 必须真的进 canonical ---------- */
+  /* 这一组是为了钉住一个曾经存在的严重 bug：canonicalRequest 只读 p.bodyBytes，
+     而所有调用方传的是 p.body —— 于是每个请求签名都是对空串的哈希，
+     签名照样验得过，但正文可以随便换。 */
+  console.log('\n[签名的 body 覆盖]');
+  const sigParams = {
+    method: 'POST', path: '/_wpa/commit', query: { shareId: 'shr_abc12345' },
+    body: '{"summary":"x"}', user: me.userId, ts: Date.now(), nonce: 'nonce-abcdefgh'
+  };
+  const cWith = await S.canonicalRequest(sigParams, C);
+  ok('传 body（调用方的写法）时哈希不是空串的哈希',
+    cWith !== (await S.canonicalRequest(Object.assign({}, sigParams, { body: '' }), C)));
+  ok('body 与 bodyBytes 等价',
+    cWith === (await S.canonicalRequest(Object.assign({}, sigParams, { bodyBytes: sigParams.body }), C)));
+  const sigOk = await S.signRequest(privateKey, sigParams, C);
+  ok('签名能验过', await S.verifyRequest(me.key.publicJwk, sigParams, sigOk, C));
+  ok('改正文就验不过（这是签名唯一的意义）',
+    !(await S.verifyRequest(me.key.publicJwk, Object.assign({}, sigParams, { body: '{"summary":"y"}' }), sigOk, C)));
+  ok('改路径也验不过',
+    !(await S.verifyRequest(me.key.publicJwk, Object.assign({}, sigParams, { path: '/_wpa/members' }), sigOk, C)));
+
+  /* ---------- 配对容器的 iterations 必须夹紧 ---------- */
+  console.log('\n[openPair 的 iterations 上界]');
+  const goodBox = await S.sealPair('a-pass-1234', 'x', C);
+  let huge = false;
+  try { await S.openPair('a-pass-1234', Object.assign({}, goodBox, { iterations: 1000000000 }), C); }
+  catch (e) { huge = /E_BAD_SEALED/.test(e.message); }
+  ok('iterations = 10^9 被拒（否则一次点击卡死几分钟）', huge);
+  let tiny = false;
+  try { await S.openPair('a-pass-1234', Object.assign({}, goodBox, { iterations: 1 }), C); }
+  catch (e) { tiny = /E_BAD_SEALED/.test(e.message); }
+  ok('iterations = 1 也被拒（口令变成一碰就开）', tiny);
+  ok('正常 iterations 仍可解', (await S.openPair('a-pass-1234', goodBox, C)) === 'x');
+  ok('KDF 区间覆盖默认值',
+    S.KDF_ITER >= S.KDF_MIN && S.KDF_ITER <= S.KDF_MAX);
+
   /* ---------- 内容加密 ---------- */
   console.log('\n[内容加密]');
   const pk = await S.pairKey('maple-7391', S._unb64(box.salt), 200000, C);
