@@ -1308,7 +1308,10 @@
       S.near = {
         addr: a.host + ':' + a.port,
         name: r.data.name || a.name || '对方',
-        shares: r.data.shares || []
+        shares: r.data.shares || [],
+        /* 分享码里的公钥指纹：接收时要拿它跟名单里的 owner 比。
+         * 保存在这里而不是让 doReceive 再解析一遍地址 —— 它只拿到 shares[i]。 */
+        fp: a.fp || ''
       };
       if (!S.near.shares.length) say('info', '连上了，但对方现在没有在分享任何 collection');
       paint();
@@ -1353,8 +1356,12 @@
       if (!okSig) { say('err', '名单签名对不上，可能被改过'); return; }
 
       /* 分享码里带了公钥指纹（fp）就必须对得上：它是唯一能证明「名单里的这把公钥
-         就是发码给我的人」的东西。以前解析出来直接扔了。 */
-      if (a.fp && String(owner.fingerprint || '').slice(0, String(a.fp).length) !== String(a.fp)) {
+         就是发码给我的人」的东西。以前解析出来直接扔了。
+         注意指纹来自 doPing 存下的 S.near.fp —— 这个函数里没有 parseAddr 的返回值，
+         这里曾经写成 a.fp（a 只在 doPing 里存在），一进来就 ReferenceError，
+         结果是「任何分享都收不到」。 */
+      var wantFp = S.near.fp || '';
+      if (wantFp && String(owner.fingerprint || '').slice(0, wantFp.length) !== String(wantFp)) {
         say('err', '分享码里的公钥指纹和名单里的对不上 —— 可能被换了公钥。先跟对方核对尾号 ' +
           ID.shortFp(owner.fingerprint) + ' 再重试。');
         return;

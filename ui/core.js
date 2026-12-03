@@ -21,8 +21,18 @@
   const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS', 'WEBSOCKET'];
   const bytes = (n) => n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(2) + ' MB';
   const ms = (n) => n < 1000 ? Math.round(n) + ' ms' : (n / 1000).toFixed(2) + ' s';
-  /* methodColor 返回 CSS 类名（m-GET 等），与原版一致；配色由 app.css 的 .m-* 规则提供 */
-  const methodColor = (m) => 'm-' + (m || 'GET').toUpperCase();
+  /* methodColor 返回 CSS 类名（m-GET 等），与原版一致；配色由 app.css 的 .m-* 规则提供。
+   * 方法名可能来自别人给的 curl / 导入的 JSON，这里只留 A-Z ——
+   * 否则 `-X 'x" onmouseover="…'` 会顺着 class 属性注入。 */
+  const methodColor = (m) => {
+    const k = String(m || 'GET').toUpperCase().replace(/[^A-Z]/g, '').slice(0, 12);
+    return 'm-' + (k || 'GET');
+  };
+  /* 合法的方法名（渲染 / 发送前都过一遍）：WEBSOCKET 与自定义 HTTP 方法都要能过 */
+  const cleanMethod = (m) => {
+    const s = String(m == null ? '' : m).trim().toUpperCase();
+    return /^[A-Z][A-Z-]{0,15}$/.test(s) ? s : '';
+  };
 
   /* tagColor：来源标签的颜色类名。颜色不落盘 —— 同一个名字（同名同色）在任何机器、
    * 任何人打开都稳定，靠的是这个纯函数而不是文件里存色值。
@@ -82,5 +92,5 @@
   const BINARY = /^(image|audio|video|font)\/|application\/(octet-stream|pdf|zip|x-)/i;
   function tryJSON(text) { try { return { ok: true, value: JSON.parse(text) }; } catch (e) { return { ok: false }; } }
 
-  window.POLARIS_CORE = { $, $$, uid, esc, el, elH, METHODS, bytes, ms, methodColor, tagColor, tagChip, setStatus, setIdleMsg, toast, copy, fmtDate, BINARY, tryJSON };
+  window.POLARIS_CORE = { $, $$, uid, esc, el, elH, METHODS, bytes, ms, methodColor, cleanMethod, tagColor, tagChip, setStatus, setIdleMsg, toast, copy, fmtDate, BINARY, tryJSON };
 })();

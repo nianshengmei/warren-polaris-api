@@ -248,7 +248,10 @@
       if (!isObj(it.request)) return;
       if (out.length >= MAX_REQ) return;
       var r = it.request;
-      var method = str(r.method || 'GET').toUpperCase();
+      /* Postman 备份里 method 是外部字符串：只认已知 HTTP 方法，其余回落 GET。
+       * 这个值会写进 .http，最后进到方法标签（innerHTML）与 class 属性里。 */
+      var method = str(r.method || 'GET').trim().toUpperCase();
+      if (['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS', 'TRACE', 'CONNECT', 'WEBSOCKET'].indexOf(method) < 0) method = 'GET';
       var url = pmUrl(r.url);
       var title = reqTitle(it.name, method + ' ' + url);
       var where = '「' + title + '」';

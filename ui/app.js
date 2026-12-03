@@ -9,7 +9,7 @@
  *           window.DBXBridge（storage ready）
  */
 (function () {
-const { $, $$, uid, esc, el, elH, METHODS, bytes, ms, methodColor, tagChip, setStatus, toast, copy, fmtDate, BINARY, tryJSON } = window.POLARIS_CORE;
+const { $, $$, uid, esc, el, elH, METHODS, bytes, ms, methodColor, cleanMethod, tagChip, setStatus, toast, copy, fmtDate, BINARY, tryJSON } = window.POLARIS_CORE;
 const JV = window.POLARIS_JV;
 const { getByPath, collectPaths, viewRaw, viewObject, viewTable, toggleRawWrap, filterBar } = JV;
 const { parseCurl, toCurl, shortUrl, splitUrl } = window.POLARIS_CURL;
@@ -45,8 +45,15 @@ const blankRow = ()=>({id:uid(),on:true,k:'',v:''});
  * kind:'text' 走 v；kind:'file' 时 v 存**完整路径**（.http 里就是 `< 路径`），
  * filename 只拿来显示（basename），不参与发送——发送按 v 去读字节。 */
 const mpBlank = ()=>({id:uid(),on:true,name:'',kind:'text',v:'',filename:'',contentType:''});
+/* 表单里是否真有用户填的东西（有段带字段名或值）。
+ * 空表单不能拿去覆盖 t.body —— 否则「JSON 里写着内容，点一下『文件』再点回来」
+ * 就被写成 `--boundary--`，请求体当场消失（1.2.6 修的正是这条）。 */
+const mpHasContent = (parts)=>(parts||[]).some(p=>p&&p.on!==false&&!!(((p.name||'').trim())||((p.v||'').trim())));
+/* 一段文本看起来像不像「真的有分段的 multipart」：至少两个 `--boundary` 行（开始 + 结束）。
+ * 用来识别「bodyType 被标成 multipart、body 其实不是」的残留状态。 */
+const mpLooksLikeBody = (s)=>((String(s||'').match(/^--\S+/gm)||[]).length >= 2);
 function newTab(seed){
-  return Object.assign({
+  const t=Object.assign({
     id:uid(), name:'未命名请求', savedId:null, dirty:false,
     method:'GET', url:'', params:[blankRow()], headers:[blankRow()],
     tag:'',   /* 来源标签：从 .http 的 # @tag 读出来，只在请求条上做提示，不参与发送 */
@@ -56,6 +63,10 @@ function newTab(seed){
     prettyCells:true, colW:{}, treeOpen:'auto', hiddenCols:{}, sort:{}, colOrder:{},
     response:null
   }, seed||{});
+  /* 方法名可能来自别人给的 curl / 导入的 JSON：只认 A-Z 与短横线组成的 HTTP 方法，
+   * 其余回落成 GET。渲染层还有一道 esc，两处都留着（旧数据已经存进 storage 了）。 */
+  t.method=cleanMethod(t.method)||'GET';
+  return t;
 }
 const activeTab = ()=> state.tabs.find(t=>t.id===state.activeTab);
 
@@ -76,7 +87,17 @@ function persist(){
 async function load(){
   const snap = await DBX.storage.get(ST_KEY).catch(()=>null);
   if(snap && typeof snap==='object'){
-    if(snap.tabs&&snap.tabs.length){ state.tabs=snap.tabs.map(x=>newTab(x)); state.activeTab=snap.activeTab; }
+    if(snap.tabs&&snap.tabs.length){
+      state.tabs=snap.tabs.map(x=>{
+        const nt=newTab(x);
+        /* 自愈：旧版本点一下「文件」页，会把 bodyType 留在 multipart 而表单是空的，
+         * 请求体看着就"消失了"。只要 body 里凑不出两个 `--boundary` 行，
+         * 就说明它根本不是 multipart —— 切回「文本」视图，原文还看得见、改得动。 */
+        if(nt.bodyType==='multipart' && !mpHasContent(nt.mpParts) && !mpLooksLikeBody(nt.body)) nt.bodyType='text';
+        return nt;
+      });
+      state.activeTab=snap.activeTab;
+    }
     if(Array.isArray(snap.collections)) state.collections=snap.collections;
     if(snap.envs){ state.envs=snap.envs||[]; state.activeEnv=snap.activeEnv||null; }
     if(snap.ui) ui=Object.assign(ui,snap.ui);
@@ -315,7 +336,7 @@ function setTabDocRef(t,path,req,mtime){
  * 漏一个就会出现「表单看着是新的、发出去还是旧的」。 */
 function applyRequestToTab(t,r){
   if(!r) return false;
-  t.name=r.name; t.method=r.method; t.url=r.url||'';
+  t.name=r.name; t.method=cleanMethod(r.method)||'GET'; t.url=r.url||'';
   t.headers=JSON.parse(JSON.stringify(r.headers&&r.headers.length?r.headers:[blankRow()]));
   t.params=[blankRow()];
   t.formBody=JSON.parse(JSON.stringify(r.formBody&&r.formBody.length?r.formBody:[blankRow()]));
@@ -512,8 +533,9 @@ function storeReqFromTab(t){
     if(t.bodyType==='json'||t.bodyType==='text') body=t.body||'';
     else if(t.bodyType==='form') body=t.body||t.formBody.filter(r=>r.on!==false&&r.k).map(r=>r.k+'='+r.v).join('&');
     /* multipart：表单行 → `--boundary` 分段文本。这一步是单向的真源写入：
-     * 表单改了，磁盘上那段文字就得跟着变，否则浮层里看到的还是旧的。 */
-    else if(t.bodyType==='multipart') body=window.POLARIS_HTTP.mpToBody(t.mpParts,multipartBoundaryOf(t));
+     * 表单改了，磁盘上那段文字就得跟着变，否则浮层里看到的还是旧的。
+     * 表单空着（只是切到了「文件」页）就用寄存的原 body，绝不写成空的 `--boundary--`。 */
+    else if(t.bodyType==='multipart') body=mpHasContent(t.mpParts)?window.POLARIS_HTTP.mpToBody(t.mpParts,multipartBoundaryOf(t)):(t.mpKeepBody||'');
   }
   if(!hasCt&&body){
     if(t.bodyType==='json') headers.push({k:'Content-Type',v:'application/json'});
@@ -1041,7 +1063,9 @@ function renderFileGroup(g,q,stat){
       }
       band.items.forEach(r=>{
       const item=el('div','req-item'+(activeTab()&&activeTab().savedId===r.id?' active':''));
-      item.innerHTML=`<span class="mb ${methodColor(r.method)}">${r.method}</span><span class="rn">${esc(r.name)}</span>`;
+      /* method 可能来自别人给的 curl / 导入的 JSON：模板字符串进 innerHTML，
+       * 必须 esc —— 以前只有 name 转了义，`-X '<img src=x onerror=…>'` 就能打进 DOM。 */
+      item.innerHTML=`<span class="mb ${methodColor(r.method)}">${esc(r.method)}</span><span class="rn">${esc(r.name)}</span>`;
       const rn=el('button','rx rr','✎'); rn.title='重命名'; rn.onclick=e=>{e.stopPropagation();renameSaved(g,r);};
       const x=el('button','rx','✕'); x.title='删除'; x.onclick=e=>{e.stopPropagation();deleteSaved(g,r);};
       item.append(rn,x);
@@ -1449,7 +1473,7 @@ function renderTabs(){
   bar.appendChild(add);
   state.tabs.forEach(t=>{
     const tab=el('div','rtab'+(t.id===state.activeTab?' active':''));
-    tab.innerHTML=`<span class="tm ${methodColor(t.method)}">${t.method}</span><span class="tn">${esc(t.name)}</span>`;
+    tab.innerHTML=`<span class="tm ${methodColor(t.method)}">${esc(t.method)}</span><span class="tn">${esc(t.name)}</span>`;
     if(t.docConflict){
       const w=el('span','conflict','⚠');
       w.title='磁盘上的这一段被外部改过，点这里处理';
@@ -1716,14 +1740,27 @@ function renderBodyEditor(pane,t){
     const b=el('button',t.bodyType===v?'on':'',l);
     if(v==='multipart') b.title='multipart/form-data：一行一个字段，类型可选文本或文件';
     b.onclick=()=>{
+      if(v===t.bodyType) return;   /* 点已经选中的那个：不重算、不 persist，免得白折腾一轮 */
       /* 两个视图共用 t.body：切进表单前先从文本解析，切出表单前先把表单写回文本，
-       * 否则「文本里改过的」和「表单里改过的」会各说各话。 */
+       * 否则「文本里改过的」和「表单里改过的」会各说各话。
+       * 但「切一下看看」不该有副作用 —— 所以只在表单真的被填过时才写回，
+       * 否则原 body 原样留着，切回来还是原来那段 JSON / 文本。 */
       if(v==='multipart'&&t.bodyType!=='multipart'){
         t.mpBoundary=H.guessBoundary(t.headers,t.body)||'';
-        t.mpParts=H.mpFromBody(t.body,t.mpBoundary,()=>uid());
-        if(!t.mpParts.length) t.mpParts=[mpBlank()];
+        const parsed=H.mpFromBody(t.body,t.mpBoundary,()=>uid());
+        if(parsed.length){
+          t.mpParts=parsed; t.mpKeepBody='';
+        }else{
+          /* body 不是 multipart（JSON / 纯文本）：表格从空行开始，原 body 先寄存在 mpKeepBody 里。
+           * 不寄存的话，空表格切出去会被序列化成 `--boundary--`，请求体就没了。 */
+          t.mpParts=[mpBlank()];
+          t.mpKeepBody=t.body||'';
+          if((t.body||'').trim()) setStatus('当前请求体不是 multipart 格式，已原样保留；在表单里填了内容才会替换它','warn');
+        }
       }else if(t.bodyType==='multipart'&&v!=='multipart'){
-        t.body=H.mpToBody(t.mpParts,multipartBoundaryOf(t));
+        /* 表单填过 → 表单是这份 body 的真源；空着 → 还原切进来之前那段原文 */
+        t.body=mpHasContent(t.mpParts)?H.mpToBody(t.mpParts,multipartBoundaryOf(t)):(t.mpKeepBody!=null?t.mpKeepBody:(t.body||''));
+        t.mpKeepBody='';
       }
       t.bodyType=v; markDirty(t); persist(); renderReqEditor();
     };
@@ -2071,20 +2108,27 @@ async function send(){
     else if(t.bodyType==='text'){ body=resolveVars(t.body,t); }
     else if(t.bodyType==='form'){ body=t.formBody.filter(r=>r.on&&r.k).map(r=>encodeURIComponent(resolveVars(r.k,t))+'='+encodeURIComponent(resolveVars(r.v,t))).join('&'); if(!Object.keys(headers).some(h=>h.toLowerCase()==='content-type')) headers['Content-Type']='application/x-www-form-urlencoded'; }
     else if(t.bodyType==='multipart'){
-      /* 附件必须按字节进 body：走文本会被 UTF-8 重编码，音频/图片当场坏掉。
-       * 组装逻辑与浮层共用 POLARIS_EDITOR.buildMultipart，只是把 baseDir 换成这条
-       * 请求所属的 .http 目录（表单这边没有编辑器状态）。 */
-      const bd=multipartBoundaryOf(t);
-      if(!Object.keys(headers).some(h=>h.toLowerCase()==='content-type')) headers['Content-Type']='multipart/form-data; boundary='+bd;
-      try{
-        const built=await window.POLARIS_EDITOR.buildMultipart(
-          { multipart: { boundary: bd, parts: mpPartsToSend(t) } },
-          (s)=>resolveVars(s,t),
-          { baseDir: tabFileDir(t) }
-        );
-        bodyBase64=built.base64;
-      }catch(e){
-        setStatus('附件读取失败：'+(e&&e.message||e),'err'); return;
+      /* 只是切到「文件」页看了一眼、表单还空着：按寄存的原 body 发，
+       * 不硬拼一个空表单（那样会报「multipart 里没有分段」，人还以为请求坏了）。 */
+      const useForm=mpHasContent(t.mpParts);
+      if(!useForm && (t.mpKeepBody||'').trim()) body=resolveVars(t.mpKeepBody,t);
+      else if(!useForm){ /* 表单与 body 都空：确实没有实体可发，也就不必塞 boundary 头 */ }
+      else{
+        /* 附件必须按字节进 body：走文本会被 UTF-8 重编码，音频/图片当场坏掉。
+         * 组装逻辑与浮层共用 POLARIS_EDITOR.buildMultipart，只是把 baseDir 换成这条
+         * 请求所属的 .http 目录（表单这边没有编辑器状态）。 */
+        const bd=multipartBoundaryOf(t);
+        if(!Object.keys(headers).some(h=>h.toLowerCase()==='content-type')) headers['Content-Type']='multipart/form-data; boundary='+bd;
+        try{
+          const built=await window.POLARIS_EDITOR.buildMultipart(
+            { multipart: { boundary: bd, parts: mpPartsToSend(t) } },
+            (s)=>resolveVars(s,t),
+            { baseDir: tabFileDir(t) }
+          );
+          bodyBase64=built.base64;
+        }catch(e){
+          setStatus('附件读取失败：'+(e&&e.message||e),'err'); return;
+        }
       }
     }
   }

@@ -1014,6 +1014,53 @@ ok('S8.1 multipart 用表单编辑：字段可选文本/文件，文件只露 ba
   assert(/buildMultipart:\s*buildMultipart/.test(ed), 'buildMultipart 要导出给表单用');
 });
 
+/* ===================== 1.2.6：「文件」页不能吃掉请求体 =====================
+ * 用户实测：JSON 里写好的请求体，点一下「文件」再点回「JSON」就没了。
+ * 原因是空表单切出去被序列化成 `--boundary--` 覆盖了原文。四条路径都要守住：
+ * 切视图、写回 .http、发送、以及旧状态的自愈。
+ */
+ok('1.2.6：切「文件」页只是看一眼，不能把请求体写成空分段', () => {
+  const s = read('ui/app.js');
+  assert(/const mpHasContent =/.test(s), '缺少 mpHasContent()：判断表单里是否真有内容');
+  assert(/const mpLooksLikeBody =/.test(s), '缺少 mpLooksLikeBody()：识别残留的假 multipart 状态');
+  /* 切进：原 body 必须寄存下来 */
+  assert(/t\.mpKeepBody=t\.body/.test(s), '切进「文件」页要把原 body 寄存到 mpKeepBody');
+  /* 切出：表单空着就还原原文，不能拿空分段覆盖 */
+  assert(/mpHasContent\(t\.mpParts\)\?H\.mpToBody/.test(s), '切出「文件」页要先判断表单有没有内容');
+  /* 写回 .http：同一条道理，磁盘上的原文不能被空表单冲掉 */
+  assert(/body=mpHasContent\(t\.mpParts\)\?window\.POLARIS_HTTP\.mpToBody/.test(s),
+    '写回 .http 时也要判断表单有没有内容');
+  /* 发送：空表单按原 body 发，而不是报「multipart 里没有分段」 */
+  assert(/const useForm=mpHasContent\(t\.mpParts\)/.test(s), '发送时也要判断表单有没有内容');
+  /* 启动自愈：旧版本留下的 bodyType=multipart + 假 body 要能救回来 */
+  assert(/if\(nt\.bodyType==='multipart' && !mpHasContent\(nt\.mpParts\) && !mpLooksLikeBody\(nt\.body\)\)/.test(s),
+    '启动时要把旧版本留下的假 multipart 状态自愈成文本视图');
+});
+
+
+/* ===================== 1.2.6：方法名不能注入 =====================
+ * 1.2.5 只给 name 加了 esc，method 是原样拼进 innerHTML 的。
+ * 而 method 来自 `curl -X` / Postman 备份 —— 都是别人给的东西。
+ */
+ok('1.2.6：方法名进 innerHTML 前必须转义，来源要有白名单', () => {
+  const s = read('ui/app.js');
+  assert(/\$\{esc\(r\.method\)\}/.test(s), '侧栏的方法名要 esc（renderSidebar）');
+  assert(/\$\{esc\(t\.method\)\}/.test(s), '标签页的方法名要 esc（renderTabs）');
+  assert(/t\.method=cleanMethod\(t\.method\)\|\|'GET'/.test(s), 'newTab 要把外来方法名过一遍 cleanMethod');
+
+  const core = read('ui/core.js');
+  assert(/const methodColor = \(m\) => \{/.test(core), 'methodColor 要先净化再拼 class 名');
+  assert(/const cleanMethod =/.test(core), '要有 cleanMethod()：只认 A-Z 与短横线');
+  assert(/methodColor, cleanMethod,/.test(core), 'cleanMethod 要导出');
+
+  const curl = read('ui/curl.js');
+  assert(/const KNOWN_METHODS =/.test(curl), 'curl 要有方法白名单');
+  assert(/KNOWN_METHODS\.indexOf\(method\) < 0/.test(curl), '-X 的值不在白名单就回落默认方法');
+  const imp = read('ui/importer.js');
+  assert(/indexOf\(method\) < 0\) method = 'GET'/.test(imp), 'Postman 导入的 method 也要白名单');
+});
+
+
 /* ===================== mock（1.1.0）=====================
  * 这几处最容易在后续改动里被无意破坏，逐一钉住。
  */
@@ -1416,6 +1463,11 @@ ok('接收方必须验名单签名', () => {
   assert(/okSig/.test(lp) && /可能被改过/.test(lp), '验不过要明确拒绝');
   /* 打不开就报口令错，不能把"口令错"和"数据坏"混成一句连接失败 */
   assert(/口令不对/.test(lp), '口令错要说口令错');
+  /* 1.2.6：指纹比对曾经写成 `a.fp`，而 a 只活在 doPing 里 —— doReceive 一进来就
+     ReferenceError，被外层 catch 吞成"收不到"，整套接收功能等于坏了。 */
+  assert(/fp: a\.fp \|\| ''/.test(lp), 'doPing 要把分享码里的 fp 存进 S.near');
+  assert(/var wantFp = S\.near\.fp/.test(lp), 'doReceive 要用 S.near.fp 比对指纹');
+  assert(!/if \(a\.fp/.test(lp), 'doReceive 里不能再出现 a.fp（那个作用域没有 a）');
 });
 
 ok('投稿只排队，绝不直接改 A', () => {
@@ -1597,7 +1649,9 @@ ok('签名真的覆盖正文，且接收方真的验签', () => {
   const n = (lp.match(/verifySnapshot\(/g) || []).length;
   assert(n >= 4, '接收 / 拉取 / 取回三处都要调（当前 ' + n + ' 处）');
   assert(/ownerJwk: owner\.publicJwk/.test(lp), 'copies.json 要存所有者公钥');
-  assert(/a\.fp &&/.test(lp) && /公钥指纹/.test(lp), 'wpa:// 码里的 fp 要真的比对');
+  /* 这条曾经把错误写法当标准钉住（`a.fp` 在 doReceive 里根本不存在）——
+   * 1.2.6 改成从 S.near.fp 取，断言跟着改。 */
+  assert(/wantFp && String\(owner\.fingerprint/.test(lp) && /公钥指纹/.test(lp), 'wpa:// 码里的 fp 要真的比对');
 });
 
 ok('分享停了就什么都不回（不再泄露昵称/集合名/配对密文）', () => {

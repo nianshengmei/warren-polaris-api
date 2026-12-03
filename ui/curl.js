@@ -4,6 +4,11 @@
  * 被 app.js（导入/导出 cURL）与 tools/smoke.mjs（测试）共用。
  */
 (function () {
+  /* -X 允许的值：认识的 HTTP 方法（含 WebDAV / PURGE 这类常见扩展）。
+   * 白名单而不是「只留字母」—— 后者会把别人塞进来的标签"净化"成一串垃圾字母。 */
+  const KNOWN_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS', 'TRACE', 'CONNECT',
+    'WEBSOCKET', 'PROPFIND', 'PROPPATCH', 'MKCOL', 'COPY', 'MOVE', 'LOCK', 'UNLOCK', 'PURGE', 'SEARCH'];
+
   /* 单 token 分词：处理引号、转义、行连接 */
   function tokenizeCurl(s) {
     s = s.replace(/\\\r?\n/g, ' ');
@@ -58,7 +63,12 @@
       else if (!url) url = t;
     }
     if (!method) method = (datas.length && !getFlag) ? 'POST' : 'GET';
-    method = method.toUpperCase();
+    /* -X 的值是别人给的（群里转来的 curl 命令）：只认已知的 HTTP 方法。
+     * 不白名单的话，`-X '<img src=x onerror=…>'` 会被"净化"成一串字母
+     * （IMGSRCXONERRORWI）—— 不再是注入，但也不是个方法名。
+     * 落回默认方法比留一串垃圾更讲得通。 */
+    method = String(method).trim().toUpperCase();
+    if (KNOWN_METHODS.indexOf(method) < 0) method = (datas.length && !getFlag) ? 'POST' : 'GET';
     let body = datas.join('&');
     if (getFlag && body) { url += (url.includes('?') ? '&' : '?') + body; body = ''; }
     const ct = headers.find(h => h.k.toLowerCase() === 'content-type');
