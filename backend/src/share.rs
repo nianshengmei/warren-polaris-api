@@ -160,6 +160,9 @@ pub fn status() -> Value {
         "host": st.host.lock().unwrap_or_else(|e| e.into_inner()).clone(),
         /* 监听是共用的：listenHost 是端口真正的暴露面，host 是分享自己的意图。 */
         "listenHost": crate::gateway::host(),
+        /* 正在处理的连接数。门禁是 128，被拒时这个值就是 128 ——
+           排查「为什么连不上」只看 conns（累计）是看不出来的。 */
+        "active": crate::gateway::active(),
         "shared": crate::mock::is_running(),
         "port": st.port.load(Ordering::SeqCst),
         "ip": local_ip(),

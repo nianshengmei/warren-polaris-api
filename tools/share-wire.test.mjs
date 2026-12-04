@@ -305,29 +305,41 @@ check('whoami 自己也会限速', whoFirst429 > 0, whoFirst429);
      走 1s/2s/4s 的重传。所以分批建连，再轮询 share/status 的 conns（累计 accept
      数）等它到齐 —— 不靠「睡 1.6 秒应该够了」这种猜测。 */
 console.log('\n[并发门禁]');
-const HOLD = 130;
+/* 服务端没把 active 暴露成 RPC，所以不猜「睡多久够了」——用探测连接自己撞。
+   并且边探边补：mac / windows 的 listen backlog 是 128，一次涌 130 个 SYN 会被
+   丢掉一部分（走 1s/2s/4s 重传），光靠初始那一批可能永远差十几个到不了 128。
+   每 4 秒给 hold 连接补一个字节，读超时是按「一次读」算的，它们就不会自己退出。 */
 const hold = [];
-const drip = setInterval(() => {
-  for (const s of hold) { try { s.write(' '); } catch (e) { } }
-}, 4000);
-for (let i = 0; i < HOLD; i++) {
+const mk = () => {
   const s = net.connect(port, '127.0.0.1');
   s.on('error', () => { });
   hold.push(s);
+};
+const drip = setInterval(() => {
+  for (const s of hold) { try { s.write(' '); } catch (e) { } }
+}, 4000);
+for (let i = 0; i < 120; i++) {
+  mk();
   if (i % 16 === 15) await new Promise((r) => setTimeout(r, 50));
 }
-/* 服务端没把 active 计数暴露成 RPC（/status 里只有 conns 这种累计值），
-   所以不猜「睡够了吧」——用探测连接自己撞：一直探到新连接被拒绝为止，
-   那一刻就是门禁真的生效了。mac / windows 上光建连就要好几秒，
-   固定 sleep 一定不够。 */
 let refusedAt = -1;
-for (let i = 0; i < 80; i++) {
+let peak = 0;
+const activeOf = async () => {
+  const s = await call('share/status', {});
+  return ((s && (s.result || s)) || {}).active || 0;
+};
+for (let i = 0; i < 120; i++) {
   await new Promise((r) => setTimeout(r, 250));
-  const probe = parse(await raw(port, WHO));
-  /* 门禁在 accept 阶段就把连接关掉：请求字节还没被读，内核发 RST，
-     那几行 503 不一定读得到 —— 「503 或一个字节都没收到」都算被拒绝。 */
-  if (probe.status === 503 || probe.status === 0) { refusedAt = i; break; }
+  peak = await activeOf();
+  if (peak >= 128) {
+    const probe = parse(await raw(port, WHO));
+    /* 门禁在 accept 阶段就把连接关掉：请求字节还没被读，内核发 RST，
+       那几行 503 不一定读得到 —— 「503 或一个字节都没收到」都算被拒绝。 */
+    if (probe.status === 503 || probe.status === 0) { refusedAt = i; break; }
+  }
+  if (hold.length < 220 && i % 4 === 3) for (let k = 0; k < 8; k++) mk();
 }
+check('并发连接占满（active 到 128）', peak >= 128, { active: peak, held: hold.length });
 check('并发连接占满后，新连接被明确拒绝', refusedAt >= 0, { probeIndex: refusedAt });
 clearInterval(drip);
 hold.forEach((s) => s.destroy());

@@ -160,12 +160,19 @@ fn narrow_to_mock() {
     let _ = rebind(&want, p);
 }
 
+/// 正在处理的连接数（并发门禁用的那个）。`conns` 是累计值，说明不了「现在挤不挤」；
+/// 这个才是「为什么新连接被拒」的答案，所以 status 也把它报出来。
+pub fn active() -> u64 {
+    state().active.load(Ordering::SeqCst)
+}
+
 pub fn status() -> Value {
     json!({
         "running": is_running(),
         "host": host(),
         "port": port(),
         "conns": state().conns.load(Ordering::SeqCst),
+        "active": active(),
         "lastPeer": state().last_peer.lock().unwrap_or_else(|e| e.into_inner()).clone(),
         "mockOn": mock::is_running(),
         "shareOn": share::is_running(),
