@@ -52,6 +52,9 @@ const COMMITS_KEEP: usize = 500;
 ///   不限速的话同网段任何人可以每秒试几百次。20 次/分钟配合 100 bit 口令毫无意义。
 const RATE_PAIR: u32 = 20;
 const RATE_PING: u32 = 120;
+/// whoami 也是免 token 的公开端点（客户端靠它认自己的对外 IP）。它比 ping 便宜，
+/// 但一样是「谁都能打、没有认证」的口子，跟着 ping 一起限速。
+const RATE_WHOAMI: u32 = 120;
 
 /* ===================== 状态 ===================== */
 
@@ -66,7 +69,7 @@ fn state() -> &'static State {
     static S: OnceLock<State> = OnceLock::new();
     S.get_or_init(|| State {
         running: AtomicBool::new(false),
-        host: Mutex::new("0.0.0.0".to_string()),
+        host: Mutex::new("127.0.0.1".to_string()),
         port: AtomicU64::new(0),
         root: Mutex::new(PathBuf::new()),
     })
@@ -227,6 +230,10 @@ pub fn handle(mut stream: TcpStream, req: Req, peer_ip: String) {
     }
 
     if req.path == "/_wpa/whoami" {
+        if !rate_ok(&peer_ip, "whoami", RATE_WHOAMI) {
+            send_json_code(&mut stream, 429, "E_RATE", "请求太频繁，稍后再试");
+            return;
+        }
         /* 只回 IP，不回端口：TCP 源端口是临时端口，拿它当对方监听端口会把地址簿写成死地址。
            端口由客户端用 X-WPA-My-Port 自报（见 docs §6.2）。 */
         let body = json!({

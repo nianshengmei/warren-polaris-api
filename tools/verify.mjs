@@ -9,7 +9,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const VERSION = '1.2.5';
+const VERSION = '1.2.6';
 let pass = 0;
 function ok(name, fn) { fn(); pass++; console.log('  ok  ' + name); }
 function read(p) { return fs.readFileSync(path.join(root, p), 'utf8'); }
@@ -1629,8 +1629,15 @@ ok('默认口令不可离线爆破（这是唯一能让 token 泄露的路径）
   assert(!/Math\.random/.test(lp.split('function newPass')[1].split('function shortTime')[0]),
     '口令必须用 crypto.getRandomValues，不能用 Math.random');
   assert(/PASS_ALPHABET/.test(lp) && /getRandomValues\(b\)/.test(lp), '口令要从 CSPRNG 取');
-  assert(/PASS_ALPHABET = '23456789abcdefghjkmnpqrstuvwxyz'/.test(lp), '32 个符号 = 5 bit/字符');
-  assert(/var b = new Uint8Array\(20\)/.test(lp), '20 个字符 ≈ 100 bit');
+  /* 1.2.6：字符表从 31 补到 32。以前用 `& 31` 取下标，表短一个 → charAt(31) 空串，
+     二十个字符里平均有一个是空的，长度悄悄短一位，看起来还是「四组五字符」。 */
+  const alpha = (lp.match(/PASS_ALPHABET = '([^']*)'/) || [])[1] || '';
+  assert(alpha.length === 32, '字符表必须正好 32 个（当前 ' + alpha.length + '）');
+  assert(new Set(alpha).size === alpha.length, '字符表不能有重复字符');
+  const np = lp.split('function newPass')[1].split('function shortTime')[0];
+  assert(!/b\[i\] & 31/.test(np), '取下标不能用位与：字符表短一个就会取到空串');
+  assert(/b\[i\] % PASS_ALPHABET\.length/.test(np), '取下标要用取模，永远不会越界');
+  assert(/PASS_LEN/.test(lp) && /new Uint8Array\(PASS_LEN\)/.test(lp), '20 个字符 ≈ 100 bit');
   /* pair-info 是口令密文的出口，必须限速 */
   const sh = read('backend/src/share.rs');
   assert(/RATE_PAIR/.test(sh) && /rate_ok\(&peer_ip, "pair", RATE_PAIR\)/.test(sh), 'pair-info 要限速');
@@ -1646,6 +1653,12 @@ ok('签名真的覆盖正文，且接收方真的验签', () => {
   assert(/async function verifySnapshot\(/.test(lp), '要有统一的快照校验');
   assert(/meta\.bodySha/.test(lp) && /verifyJson\(ownerJwk, meta, meta\.sig/.test(lp),
     '要验 meta.sig 并核对 bodySha');
+  /* 1.2.6：bodySha 是必填。签名保的是 meta，正文在另一个加密块里 ——
+     少了这条哈希，「换掉密文、meta 其余字段不动」签名照样对得上。 */
+  assert(/if \(!meta\.bodySha\) return/.test(lp), 'bodySha 缺了就要拒收');
+  assert(!/if \(meta\.bodySha\) \{/.test(lp), '不能把 bodySha 当可选');
+  /* 发布侧也要保证写进去：算不出来就不该发出去。 */
+  assert(!/try \{ meta\.bodySha = /.test(lp), '算 bodySha 不能 try/catch 吞掉异常');
   const n = (lp.match(/verifySnapshot\(/g) || []).length;
   assert(n >= 4, '接收 / 拉取 / 取回三处都要调（当前 ' + n + ' 处）');
   assert(/ownerJwk: owner\.publicJwk/.test(lp), 'copies.json 要存所有者公钥');
@@ -1697,9 +1710,54 @@ ok('未认证的连接不能把进程拖死', () => {
   assert(dispatch.indexOf('set_read_timeout') < dispatch.indexOf('wire::read_request('),
     '超时必须设在读请求之前');
   assert(/CONN_MAX/.test(gw) && /reject_busy\(/.test(gw), '并发连接要有上限');
+  /* 1.2.6：超长头行以前被当成「头读完了」继续往下走，剩下的字节喂给下一条头。 */
+  assert(/enum LineErr/.test(w) && /TooLong/.test(w), '超长和流结束必须分开');
+  const headLoop = w.split('let mut headers')[1].split('let (raw_path')[0];
+  assert(/Err\(LineErr::TooLong\) => return None/.test(headLoop), '超长头行要直接拒绝，不能 break');
+  assert(/Err\(LineErr::Eof\) => return None/.test(headLoop), '不完整的请求同样拒绝');
+  /* 1.2.6：槽位靠 Drop 归还 —— 连接线程 panic 时手写的 fetch_sub 永远执行不到。 */
+  assert(/struct ConnSlot/.test(gw) && /impl Drop for ConnSlot/.test(gw), '并发槽位要有 Drop 守护');
+  assert(/let _slot = ConnSlot/.test(gw), '进线程就要占住槽位');
+  const connBody = gw.split('name("wpa-conn")')[1] || '';
+  assert(!/dispatch\(stream, peer\);\s*state\(\)\.active\.fetch_sub/.test(connBody),
+    '不能再手写 fetch_sub（panic 会漏掉槽位）');
   const sh = read('backend/src/share.rs');
   assert(/INBOX_MAX/.test(sh) && /E_BUSY/.test(sh), 'inbox 要有配额');
   assert(/fn prune_commits\(/.test(sh) && /prune_commits\(&cdir\)/.test(sh), 'commits 要清理');
+});
+
+ok('免 token 的公开端点都要限速', () => {
+  const sh = read('backend/src/share.rs');
+  assert(/RATE_WHOAMI/.test(sh), 'whoami 也要有每 IP 配额');
+  const who = sh.split('"/_wpa/whoami"')[1].split('"/_wpa/pair-info"')[0];
+  assert(/rate_ok\(&peer_ip, "whoami", RATE_WHOAMI\)/.test(who), 'whoami 分支要真的查');
+  assert(/E_RATE/.test(who), '限速要回 429 E_RATE');
+  const ping = sh.split('"/_wpa/ping"')[1].split('"/_wpa/whoami"')[0];
+  assert(/rate_ok\(&peer_ip, "ping", RATE_PING\)/.test(ping), 'ping 同一个模式');
+});
+
+ok('默认绑定回环，不是 0.0.0.0', () => {
+  /* 开分享这个动作本身不该把目录摊到整个网段：要局域网访问就显式切「所有网卡」。 */
+  const m = read('backend/src/main.rs');
+  const fn = m.split('fn handle_share_start(')[1].split('fn handle_')[0];
+  assert(/unwrap_or\("127\.0\.0\.1"\)/.test(fn), 'RPC 缺省值要是回环');
+  assert(!/unwrap_or\("0\.0\.0\.0"\)/.test(fn), '不能再默认摊到所有网卡');
+  const lp = read('ui/lan-page.js');
+  const binds = lp.split('var BINDS = [')[1].split('];')[0];
+  const first = (binds.match(/v: '([^']+)'/) || [])[1];
+  assert(first === '127.0.0.1', '下拉默认项要回环（当前 ' + first + '）');
+  assert(/v: '0\.0\.0\.0'/.test(binds), '仍然要能选所有网卡');
+  assert(/\|\| '127\.0\.0\.1'/.test(lp), '读不到下拉值也要回退回环');
+});
+
+ok('接收副本遇到同名文件不覆盖', () => {
+  /* 那个文件夹是为这次分享新建的工作区，但同一个分享可能接收两次、
+     或者两个分享撞了名字。静默覆盖 = 把本地改过的东西直接吞掉。 */
+  const lp = read('ui/lan-page.js');
+  const fn = lp.split('async function doReceive(')[1].split('function registerToSidebar')[0];
+  assert(/if \(await exists\(path\)\)/.test(fn), '落盘前必须查同名');
+  assert(/altPath/.test(fn) && /\(.*' \(' \+ n \+ '\)\.http'/.test(fn), '同名时另存成「名字 (n).http」');
+  assert(/另存了一份/.test(fn), '要明确告诉用户另存了哪个文件');
 });
 
 ok('秘密文件 0600 + 原子落盘', () => {

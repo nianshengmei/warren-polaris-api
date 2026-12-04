@@ -52,6 +52,18 @@ struct State {
     last_peer: Mutex<String>,
 }
 
+/// 连接线程的计数守护。
+///
+/// 以前是在 `dispatch(stream, peer)` 之后手写一行 `active.fetch_sub`：一旦 dispatch
+/// 里 panic（解析越界、unwrap 遇上坏数据），那一行永远执行不到，`active` 只增不减，
+/// 128 次之后所有新连接都被 503 —— 而且不重启进程恢复不了。用 Drop 兜住所有退出路径。
+struct ConnSlot;
+impl Drop for ConnSlot {
+    fn drop(&mut self) {
+        state().active.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 fn state() -> &'static State {
     static S: OnceLock<State> = OnceLock::new();
     S.get_or_init(|| State {
@@ -228,8 +240,9 @@ fn spawn(host: &str, want_port: u16) -> Result<u16, String> {
                         let _ = thread::Builder::new()
                             .name("wpa-conn".to_string())
                             .spawn(move || {
+                                // 进线程就拿到槽位，函数怎么退出（正常返回 / panic）都会还回去。
+                                let _slot = ConnSlot;
                                 dispatch(stream, peer);
-                                state().active.fetch_sub(1, Ordering::SeqCst);
                             });
                     }
                     Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {

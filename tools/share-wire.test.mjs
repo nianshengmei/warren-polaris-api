@@ -249,22 +249,107 @@ const mst = (mStatus && (mStatus.result || mStatus)) || {};
 check('mock/status 报 shared=true', mst.shared === true, mst.shared);
 check('mock/status 报 listenHost', typeof mst.listenHost === 'string', mst.listenHost);
 
-/* 5.4 关 mock、分享还在：端口继续监听，但 mock 路径立刻回到 mock:off */
-await call('mock/stop', {});
-const afterStop = parse(await raw(port, 'GET /api/user HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n'));
-check('停 mock 后端口没关（分享还在用）', afterStop.status === 404, afterStop.status);
-check('停 mock 后回的是 mock off，不是「路径没匹配」', /"mock"\s*:\s*"off"/.test(afterStop.body), afterStop.body.slice(0, 100));
-check('停 mock 后分享端点仍然 200',
-  parse(await raw(port, 'GET /_wpa/ping HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n')).status === 200);
+/* ---------- 6. 公开端点的限速 ---------- */
+/* ping / whoami 都是免 token 的：谁都能打。不限速的话同网段一台机器
+   就能把这两条刷成 CPU 占用。桶按 IP + 桶名分开，所以 ping 打满不影响 whoami。 */
+console.log('\n[限速]');
+const PING = 'GET /_wpa/ping HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n';
+const WHO = 'GET /_wpa/whoami HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n';
+let pingFirst429 = 0;
+for (let i = 0; i < 140; i++) {
+  const r = parse(await raw(port, PING));
+  if (r.status === 429) { pingFirst429 = i; break; }
+}
+check('ping 连打会被限速（429）', pingFirst429 > 0, pingFirst429);
+const r429 = parse(await raw(port, PING));
+check('429 的 body 是 E_RATE', r429.status === 429 && /E_RATE/.test(r429.body), { s: r429.status, b: r429.body.slice(0, 80) });
 
-/* ---------- 6. 停止 ---------- */
-console.log('\n[停止]');
+const whoOk = parse(await raw(port, WHO));
+check('whoami 是独立的限速桶（ping 已 429 时仍 200）', whoOk.status === 200, whoOk.status);
+let whoFirst429 = 0;
+for (let i = 0; i < 140; i++) {
+  const r = parse(await raw(port, WHO));
+  if (r.status === 429) { whoFirst429 = i; break; }
+}
+check('whoami 自己也会限速', whoFirst429 > 0, whoFirst429);
+
+/* ---------- 7. 并发门禁 ---------- */
+/* 128 个「连上但不发请求」的连接就能让每个线程各占 10 秒（读超时）。
+   以前没有上限，几百个就能把进程拖死；现在第 N+1 个直接 503。 */
+console.log('\n[并发门禁]');
+const HOLD = 140;
+const hold = [];
+for (let i = 0; i < HOLD; i++) {
+  const s = net.connect(port, '127.0.0.1');
+  s.on('error', () => { });
+  hold.push(s);
+}
+await new Promise((r) => setTimeout(r, 1600));
+const busy = parse(await raw(port, WHO));
+check('并发连接占满 → 503', busy.status === 503, busy.status);
+hold.forEach((s) => s.destroy());
+await new Promise((r) => setTimeout(r, 800));
+
+/* ---------- 8. inbox 配额 ---------- */
+/* 写一条投稿只要有 token 就行，不需要过所有者那一关：没人处理的 inbox 会一直涨。
+   200 条之后必须先回 429，而不是继续往磁盘上堆。 */
+console.log('\n[inbox 配额]');
+const inboxDir = path.join(root, SID, 'inbox');
+for (let i = 0; i < 200; i++) fs.writeFileSync(path.join(inboxDir, 'seed' + String(i).padStart(3, '0') + '.json'), '{}');
+const qBody = JSON.stringify({ baseSeq: 3, body: { iv: 'x', ct: 'y' } });
+const quota = parse(await raw(port,
+  `POST /_wpa/commit?shareId=${SID} HTTP/1.1\r\nHost: x\r\nX-WPA-Token: ${TOKEN}\r\n` +
+  `Content-Type: application/json\r\nContent-Length: ${Buffer.byteLength(qBody)}\r\nConnection: close\r\n\r\n${qBody}`));
+check('inbox 满了 → 429 E_BUSY', quota.status === 429 && /E_BUSY/.test(quota.body), { s: quota.status, b: quota.body.slice(0, 80) });
+for (const f of fs.readdirSync(inboxDir)) { try { fs.unlinkSync(path.join(inboxDir, f)); } catch (e) { } }
+check('清空之后投稿恢复 202', parse(await raw(port,
+  `POST /_wpa/commit?shareId=${SID} HTTP/1.1\r\nHost: x\r\nX-WPA-Token: ${TOKEN}\r\n` +
+  `Content-Type: application/json\r\nContent-Length: ${Buffer.byteLength(qBody)}\r\nConnection: close\r\n\r\n${qBody}`)).status === 202);
+for (const f of fs.readdirSync(inboxDir)) { try { fs.unlinkSync(path.join(inboxDir, f)); } catch (e) { } }
+
+/* ---------- 9. 停分享、mock 还在 ---------- */
+/* 顺序必须是「先 mock/stop 还是先 share/stop」得分清：这里要让 mock 先留着，
+   否则停分享时端口一起关掉，就测不到「端口还在、但 /_wpa/* 已经 410」。 */
+console.log('\n[停分享但 mock 还在]');
 const sres = await call('share/stop', {});
 check('share/stop 返回 ok', !!(sres && (sres.result || sres).ok), sres);
+const ended = parse(await raw(port, PING));
+check('停分享后 ping → 410', ended.status === 410, ended.status);
+check('410 的 body 是 E_ENDED', /E_ENDED/.test(ended.body), ended.body.slice(0, 80));
+const endedWho = parse(await raw(port, WHO));
+check('停分享后 whoami 也 410（以前这个还照样应声）', endedWho.status === 410, endedWho.status);
+check('停分享后 mock 路由仍然可用',
+  parse(await raw(port, 'GET /api/user HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n')).status === 200);
+
+/* 停 mock：两边都停了，端口才真的还回去 */
+console.log('\n[全部停止]');
+await call('mock/stop', {});
 let refused = false;
-try { await raw(port, 'GET /_wpa/ping HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n'); }
+try { await raw(port, 'GET /api/user HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n'); }
 catch (e) { refused = true; }
-check('停止后端口不再接受连接', refused);
+check('分享与 mock 都停后端口不再接受连接', refused);
+
+/* ---------- 10. 只剩 mock 时缩回回环 ---------- */
+/* 分享要 0.0.0.0 才能被同网段连；但它一停，监听就不该继续摊在 0.0.0.0 上
+   （以前只增不减：只要开过一次分享，端口就永远对外）。 */
+console.log('\n[缩回回环]');
+const m2 = (await call('mock/start', {
+  host: '127.0.0.1', port: 0,
+  routes: [{ method: 'GET', path: '/api/user', status: 200, body: '{"ok":true}', interfaceId: 'wire' }],
+}));
+const m2r = (m2 && (m2.result || m2)) || {};
+check('第二次 mock/start 拿到端口', !!m2r.port, m2r);
+const s2 = await call('share/start', { host: '0.0.0.0', port: m2r.port, root });
+const s2r = (s2 && (s2.result || s2)) || {};
+check('分享按请求绑到 0.0.0.0', s2r.host === '0.0.0.0', s2r);
+const live = await call('share/status', {});
+const lv = (live && (live.result || live)) || {};
+check('status 的 listenHost 是 0.0.0.0', lv.listenHost === '0.0.0.0', lv.listenHost);
+await call('share/stop', {});
+const shrunk = await call('share/status', {});
+const sh = (shrunk && (shrunk.result || shrunk)) || {};
+check('停分享后 listenHost 缩回 127.0.0.1', sh.listenHost === '127.0.0.1', sh.listenHost);
+await call('mock/stop', {});
 
 child.kill();
 try { fs.rmSync(root, { recursive: true, force: true }); } catch (e) { }

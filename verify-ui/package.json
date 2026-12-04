@@ -1,0 +1,16 @@
+{
+  "name": "warren-polaris-api-verify-ui",
+  "private": true,
+  "description": "Real-browser acceptance scripts. Not run in CI; they need a local Chrome.",
+  "scripts": {
+    "check:render": "node check-render.mjs",
+    "check:unlock": "node check-unlock.mjs",
+    "check:lan": "node check-lan.mjs",
+    "check:collab": "node check-collab.mjs",
+    "check:body": "node check-body-switch.mjs",
+    "check:method": "node check-method-xss.mjs"
+  },
+  "dependencies": {
+    "playwright-core": "^1.65.1"
+  }
+}

@@ -1011,7 +1011,10 @@ fn handle_mock_start(params: Value) -> Result<Value, PluginError> {
 /// 分享服务默认绑 0.0.0.0（要让局域网进来），端口跟 mock 一样是 8787——两者共用
 /// 一个监听。端口被占就往后顺延，实际端口会回到返回值里，UI 必须用它。
 fn handle_share_start(params: Value) -> Result<Value, PluginError> {
-    let host = param_str(&params, "host").unwrap_or("0.0.0.0");
+    /* 兜底只听回环：分享是「我这台机器上的文件」被同网段访问，默认不该
+       一开就摊到 0.0.0.0。要局域网访问由 UI 的地址下拉显式传 0.0.0.0 ——
+       RPC 层的缺省值只保证「最不意外的那个」。 */
+    let host = param_str(&params, "host").unwrap_or("127.0.0.1");
     let port = params.get("port").and_then(Value::as_u64).unwrap_or(8787) as u16;
     let root = param_str(&params, "root").unwrap_or("");
     let fallback = params.get("fallback").and_then(Value::as_bool).unwrap_or(true);

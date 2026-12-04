@@ -26,11 +26,12 @@
      分享和 mock 谁先起来谁决定端口，另一个复用，实际端口以 start 的返回值为准。 */
   var DEFAULT_PORT = 8787;
 
-  /* 绑定地址的可选项。默认 0.0.0.0（要让局域网进来），但**必须是用户自己选的那一个**：
-     「只给本机看」也是合法用法（自己换台设备验证同一份文件）。 */
+  /* 绑定地址的可选项。**必须是用户自己选的那一个**：默认只听回环，开分享这个
+     动作本身不该把目录摊到整个网段上；要别人连，在这里显式切成「所有网卡」。
+     多做一步，换的是「不会一开就外露」。 */
   var BINDS = [
-    { v: '0.0.0.0', label: '0.0.0.0（所有网卡，局域网可见）' },
-    { v: '127.0.0.1', label: '127.0.0.1（只本机）' }
+    { v: '127.0.0.1', label: '127.0.0.1（只本机，默认）' },
+    { v: '0.0.0.0', label: '0.0.0.0（所有网卡，局域网可见）' }
   ];
 
   var S = {
@@ -121,9 +122,12 @@
     catch (e) { return false; }
   }
 
-  /* 口令字符表：去掉 0/o/1/l/i 这些念出来会错、手抄会错的分不清的字符。
-     32 个符号 = 5 bit/字符。 */
-  var PASS_ALPHABET = '23456789abcdefghjkmnpqrstuvwxyz';
+  /* 口令字符表：去掉 0/o、l/i 这些念出来会错、手抄会错的分不清的字符。
+     **必须正好 32 个** —— newPass 用 `byte & 31` 取下标，字符表短一个就会
+     取到 undefined（charAt 越界返回空串），口令悄悄少一位。0..31 恰好覆盖整表。
+     1 留着没关系：i / l 都已经被剔掉了，不存在混淆对象。 */
+  var PASS_ALPHABET = '123456789abcdefghjkmnpqrstuvwxyz';
+  var PASS_LEN = 20;
 
   /* URL / 文件名里都能用的随机串。**不能用普通 base64**：New token 会被当作
      pending/<id> 和 commits/<id> 的文件名，base64 里的 `/` 会凭空多出一级目录，
@@ -151,10 +155,13 @@
    * 但必须让穷举没有意义。分组只是为了念的时候能断句。
    */
   function newPass() {
-    var b = new Uint8Array(20);
+    var b = new Uint8Array(PASS_LEN);
     crypto.getRandomValues(b);
     var s = '';
-    for (var i = 0; i < b.length; i++) s += PASS_ALPHABET.charAt(b[i] & 31);
+    /* 用取模而不是 `& 31`：字符表长度是 32 时两者完全等价，但只要表短一个字符
+       `& 31` 就会取到下标 31，charAt 越界返回空串 —— 口令悄悄短一位，看起来还是
+       「四组五字符」。取模永远不会越界。 */
+    for (var i = 0; i < b.length; i++) s += PASS_ALPHABET.charAt(b[i] % PASS_ALPHABET.length);
     return s.slice(0, 5) + '-' + s.slice(5, 10) + '-' + s.slice(10, 15) + '-' + s.slice(15, 20);
   }
 
@@ -460,14 +467,16 @@
       h.push('<div class="lp-row"><label>口令</label><input class="lp-in" id="lpPass" value="' + esc(newPass()) + '">');
       h.push('<button class="lp-btn" id="lpRoll">换一个</button></div>');
       h.push('<div class="lp-row"><label>监听地址</label><select class="lp-in" id="lpHost">');
+      var wantHost = (S.share && S.share.host) || BINDS[0].v;
       BINDS.forEach(function (b) {
-        h.push('<option value="' + esc(b.v) + '"' + (b.v === '0.0.0.0' ? ' selected' : '') + '>' + esc(b.label) + '</option>');
+        h.push('<option value="' + esc(b.v) + '"' + (b.v === wantHost ? ' selected' : '') + '>' + esc(b.label) + '</option>');
       });
       h.push('</select></div>');
       h.push('<div class="lp-row"><label>端口</label><input class="lp-in" id="lpPort" value="' + S.port + '" style="max-width:110px">');
       h.push('<button class="lp-btn pri" id="lpStart">开始分享</button></div>');
       h.push('<div class="lp-note">和 MOCK 共用同一个端口（默认 ' + DEFAULT_PORT + '）。关掉 MOCK 不影响分享；' +
-        '端口开着也不代表 mock 能用，两边的开关是分开的。选 127.0.0.1 时只有本机能连，适合自己多开验一遍。</div>');
+        '端口开着也不代表 mock 能用，两边的开关是分开的。默认只听 127.0.0.1（本机自己验），' +
+        '要让同网段的人连进来，把监听地址切成 0.0.0.0。</div>');
     }
     h.push('</div>');
     return h.join('');
@@ -752,7 +761,9 @@
       ts: Date.now(),
       summary: summary || ''
     };
-    try { meta.bodySha = (await SG._sha256Hex(new TextEncoder().encode(text), crypto)).slice(0, 16); } catch (e) { }
+    /* bodySha 必须在签名之前算好，而且**不能吞异常**：接收方现在把它当必填项
+       （没有就拒收），这里要是算不出来还照发，等于发了个所有人都收不下的版本。 */
+    meta.bodySha = (await SG._sha256Hex(new TextEncoder().encode(text), crypto)).slice(0, 16);
     if (S.key) meta.sig = await SG.signJson(S.key, meta);
     await writeJson(spath(sid, 'versions/' + CO.versionName(seq) + '.meta.json'), meta);
     var idx = CO.pushVersion((await readJson(spath(sid, 'versions/index.json'))) || [], meta);
@@ -1086,9 +1097,14 @@
 
     var role = (body.querySelector('#lpRole') || {}).value || 'edit';
     var pass = (body.querySelector('#lpPass') || {}).value || '';
-    var host = (body.querySelector('#lpHost') || {}).value || '0.0.0.0';
+    var host = (body.querySelector('#lpHost') || {}).value || '127.0.0.1';
     var port = Number((body.querySelector('#lpPort') || {}).value) || DEFAULT_PORT;
-    if (String(pass).length < 6) { say('err', '口令至少 6 位'); return; }
+    /* 分享口令是「别人能离线穷举 pair-info」的唯一屏障：20 位随机串约 100 bit，
+       手输的 6 位只值 30 bit。手输不是不让，但门槛抬到 12 位，并把代价说清楚。 */
+    if (String(pass).length < 12) {
+      say('err', '分享口令至少 12 位 —— 它决定别人离线猜口令要花多久。直接用上面默认生成的那串（20 位随机字符）最省事。');
+      return;
+    }
 
     busy(true);
     clearMsg();
@@ -1205,7 +1221,8 @@
     try {
       var meta = await readJson(spath(sid, 'share.json'));
       if (!meta || meta.stopped) { S.resume = null; say('info', '这个分享已经结束了'); return; }
-      var host = meta.host || '0.0.0.0';
+      /* 恢复上次真正用过的地址；share.json 里没有记录（老分享）就回退到回环。 */
+      var host = meta.host || '127.0.0.1';
       var st = await call('share/start', { host: host, port: S.port, root: S.root });
       S.running = !!(st && st.running);
       S.mockShared = !!(st && st.shared);
@@ -1395,6 +1412,18 @@
         .replace(/[\\/:*?"<>|]/g, '_').trim() || 'peer';
       var dir = joinPath(joinPath(S.work, '_shared'), safeOwner + '-' + safeBase);
       var path = joinPath(dir, safeBase + '.http');
+      /* 同名文件已经在了就不覆盖：这个目录是我的工作区，同名的那份很可能
+         已经被我改过或提交过。静默覆盖等于把本地改动直接吞掉，而且没有任何提示。
+         另存成「名字 (2).http」，原文件一个字节都不动。 */
+      var altPath = '';
+      if (await exists(path)) {
+        for (var n = 2; n < 100; n++) {
+          var cand = joinPath(dir, safeBase + ' (' + n + ').http');
+          if (!(await exists(cand))) { altPath = cand; break; }
+        }
+        if (!altPath) { say('err', '同名的副本太多了（100 个），先清理一下 ' + dir); return; }
+        path = altPath;
+      }
       await writeText(path, text);
 
       /* 加入协作：不进名单就永远提交不了（写回来只认成员签名）。
@@ -1455,7 +1484,8 @@
       await registerToSidebar(path);
 
       S.tab = 'copies';
-      say('ok', '已接收「' + copy.title + '」→ ' + path + '（v' + seq + '）');
+      say('ok', '已接收「' + copy.title + '」→ ' + path + '（v' + seq + '）' +
+        (altPath ? '\n这个文件夹里已经有同名文件，这次另存了一份，原来那份没有动。' : ''));
     } catch (e) {
       say('err', errText(e));
     } finally { busy(false); }
@@ -1580,10 +1610,12 @@
     var ok = false;
     try { ok = await SG.verifyJson(ownerJwk, meta, meta.sig, crypto); } catch (e) { ok = false; }
     if (!ok) return '版本签名对不上（内容可能被替换过），已丢弃';
-    if (meta.bodySha) {
-      var sha = (await SG._sha256Hex(new TextEncoder().encode(text), crypto)).slice(0, 16);
-      if (sha !== meta.bodySha) return '正文和签名里的哈希对不上（内容被改过），已丢弃';
-    }
+    /* bodySha 是必填：签名保护的是 meta，正文本身在另一个加密块里 ——
+       少了这条哈希，把密文连 bodySha 一起换掉、meta 其余字段不动，签名照样对得上。
+       以前写成 `if (meta.bodySha)` 等于「没有就不查」，正好把这条路留着。 */
+    if (!meta.bodySha) return '这一版没有正文哈希，确认不了内容没被换过，已丢弃';
+    var sha = (await SG._sha256Hex(new TextEncoder().encode(text), crypto)).slice(0, 16);
+    if (sha !== meta.bodySha) return '正文和签名里的哈希对不上（内容被改过），已丢弃';
     return '';
   }
 

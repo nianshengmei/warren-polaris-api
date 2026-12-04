@@ -37,17 +37,30 @@ pub fn qget(q: &[(String, String)], k: &str) -> String {
         .unwrap_or_default()
 }
 
-/// 读一行，最多 max 字节。返回 Some(字节数)，行没有在 max 之内结束、或流结束都返回 None。
-fn read_line_capped<R: BufRead>(r: &mut R, max: usize, out: &mut String) -> Option<usize> {
+/// 一行为什么没读到。
+///
+/// 这两种情况必须分开：流结束（对方正常收尾）和超长（对方在灌数据）在
+/// 头循环里的处置完全相反 —— 前者是请求结束，后者要直接拒绝。以前混成
+/// 一个 None，超长头行被当成「头读完了」，请求继续往下走。
+enum LineErr {
+    Eof,
+    TooLong,
+}
+
+/// 读一行，最多 max 字节。
+fn read_line_capped<R: BufRead>(r: &mut R, max: usize, out: &mut String) -> Result<usize, LineErr> {
     out.clear();
-    let n = r.by_ref().take(max as u64).read_line(out).ok()?;
+    let n = match r.by_ref().take(max as u64).read_line(out) {
+        Ok(n) => n,
+        Err(_) => return Err(LineErr::Eof),
+    };
     if n == 0 {
-        return None;
+        return Err(LineErr::Eof);
     }
     if !out.ends_with('\n') && out.len() >= max {
-        return None; // 超长且没有换行：直接当坏请求
+        return Err(LineErr::TooLong); // 灌满了还没换行：不是请求
     }
-    Some(n)
+    Ok(n)
 }
 
 /// 读请求头 + 正文。
@@ -66,7 +79,7 @@ where
     let mut reader = BufReader::new(rs);
 
     let mut line = String::new();
-    read_line_capped(&mut reader, MAX_LINE_BYTES, &mut line)?;
+    read_line_capped(&mut reader, MAX_LINE_BYTES, &mut line).ok()?;
     let mut it = line.split_whitespace();
     let method = it.next()?.to_uppercase();
     let target = it.next()?.to_string();
@@ -75,8 +88,13 @@ where
     let mut used = line.len();
     loop {
         let mut h = String::new();
-        if read_line_capped(&mut reader, MAX_LINE_BYTES, &mut h).is_none() {
-            break;
+        match read_line_capped(&mut reader, MAX_LINE_BYTES, &mut h) {
+            Ok(_) => {}
+            // 超长头行：不猜、不跳过，直接当坏请求掐掉（否则 8 KiB 那一行
+            // 剩下的字节会被当成下一条头继续吃，长度攻击面白留）。
+            Err(LineErr::TooLong) => return None,
+            // 流在没有终止空行时就结束了：请求不完整，同样拒绝。
+            Err(LineErr::Eof) => return None,
         }
         used += h.len();
         if used > MAX_HEAD_BYTES {

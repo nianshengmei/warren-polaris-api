@@ -1,0 +1,62 @@
+# verify-ui — 真浏览器验收
+
+`tools/` 下那套是纯 Node 的单测：快、能在 CI 里跑，但它们看不出「DOM 里到底
+插了什么」「iframe 里的按钮点下去有没有反应」「身份文件是不是真的落了盘」。
+这一目录是补那一块的——**在真 Chrome 里点真的按钮、读写真的文件、连真的端口**。
+
+## 为什么不在 CI 里跑
+
+这些脚本要一台带图形界面的 Chrome。CI 的 runner 上装浏览器、跑 iframe +
+本地端口的组合，稳定性远不如它带来的信息量。所以它们**随仓库走**是为了让
+评审能核对与复跑，而不是为了让每次 push 都跑一遍。
+
+同一条不变量在 `tools/verify.mjs` 里都有一条静态护栏（读源码断言写法），
+`tools/all.mjs` 会跑它。浏览器脚本是「真跑一遍」，静态护栏是「不许改回去」。
+
+## 怎么跑
+
+```bash
+cd verify-ui
+npm install            # 只有 playwright-core，不下载浏览器
+npm run check:render
+```
+
+用本机已装的 Chrome，不额外下载。路径按顺序找：
+
+1. `WPA_CHROME` 环境变量
+2. `C:/Program Files/Google/Chrome/Application/chrome.exe`
+3. `C:/Program Files (x86)/Google/Chrome/Application/chrome.exe`
+4. `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`
+5. `/usr/bin/google-chrome`、`/usr/bin/google-chrome-stable`、`/usr/bin/chromium`
+
+另外两个可覆盖的路径：
+
+| 变量 | 默认 | 用途 |
+|---|---|---|
+| `WPA_ROOT` | 本目录的上一级 | 插件仓库根目录 |
+| `WPA_WORK` | `<仓库>/../dev-workspace` | 需要真文件系统的脚本用的工作区 |
+
+## 各脚本管什么
+
+| 脚本 | 覆盖 |
+|---|---|
+| `check-render.mjs` | `el()` / `toast()` 对任何外部文本都只当文本；multipart 的 `filename="<img onerror=…>"` 进不了 DOM |
+| `check-method-xss.mjs` | 方法名从 `curl -X` / Postman 导入进来时被净化，渲染处也转义 |
+| `check-body-switch.mjs` | Body 区在「文本 / 文件(JSON)」之间切换不吃掉请求体；旧版本留下的坏状态能被自愈 |
+| `check-unlock.mjs` | 身份创建 → 刷新回锁 → 解锁流程（`sandbox` iframe 里没有 `window.prompt`） |
+| `check-lan.mjs` | 身份落盘不含明文口令、分享真的在监听、token 门禁真的挡人、**接收链路（ping → receive，指纹匹配/不匹配）** |
+| `check-collab.mjs` | 异步投稿全链路：提交 → 预览 → 采纳 → 强制下发 |
+
+`check-unlock` / `check-lan` / `check-collab` 需要先起 dev-server（它把 `invoke`
+落到真实文件系统与真实网络）：
+
+```bash
+cd ..
+PORT=8899 node dev/dev-server.mjs      # 另开一个终端
+node verify-ui/check-unlock.mjs
+node verify-ui/check-lan.mjs
+node verify-ui/check-collab.mjs
+```
+
+`check-render` / `check-method-xss` / `check-body-switch` 用 `file://` 打开
+`ui/index.html`，自带内存宿主桩，不需要 dev-server。
