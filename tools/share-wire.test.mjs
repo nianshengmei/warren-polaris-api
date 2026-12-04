@@ -96,10 +96,31 @@ function raw(port, request) {
   return new Promise((resolve, reject) => {
     const sock = net.connect(port, '127.0.0.1');
     let buf = Buffer.alloc(0);
-    sock.setTimeout(6000, () => { sock.destroy(); reject(new Error('tcp 超时')); });
-    sock.on('error', reject);
+    let connected = false;
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      resolve(buf.toString('utf8'));
+    };
+    sock.setTimeout(6000, () => {
+      if (settled) return;
+      settled = true;
+      sock.destroy();
+      reject(new Error('tcp 超时'));
+    });
+    sock.on('connect', () => { connected = true; });
+    /* 连上之后收到 ECONNRESET 是服务端的「拒绝」：连接门禁在 accept 阶段就把它
+       关掉了，请求字节还躺在服务端的接收缓冲里 —— 内核发 RST，那几行 503 可能
+       一个都读不到。这种情况按「收到 0 字节」返回，不要让整个脚本崩掉。
+       连都没连上（ECONNREFUSED）仍然 reject：那是「端口关了」。 */
+    sock.on('error', (e) => {
+      if (connected) { finish(); return; }
+      settled = true;
+      reject(e);
+    });
     sock.on('data', (d) => { buf = Buffer.concat([buf, d]); });
-    sock.on('close', () => resolve(buf.toString('utf8')));
+    sock.on('close', finish);
     sock.write(request);
   });
 }
@@ -286,9 +307,14 @@ for (let i = 0; i < HOLD; i++) {
 }
 await new Promise((r) => setTimeout(r, 1600));
 const busy = parse(await raw(port, WHO));
-check('并发连接占满 → 503', busy.status === 503, busy.status);
+/* 门禁在 accept 阶段就把连接关掉：请求字节还没被读，内核会发 RST，
+   503 那几行不一定读得到。所以「503 或一个字节都没收到」都算明确拒绝 ——
+   要证的是它没把连接挂在那里，而不是那个状态码的字节。 */
+check('并发连接占满 → 明确拒绝（503，或直接断开）', busy.status === 503 || busy.status === 0, busy.status);
 hold.forEach((s) => s.destroy());
 await new Promise((r) => setTimeout(r, 800));
+const rec = parse(await raw(port, WHO));
+check('连接释放后服务立刻恢复', rec.status === 200 || rec.status === 429, rec.status);
 
 /* ---------- 8. inbox 配额 ---------- */
 /* 写一条投稿只要有 token 就行，不需要过所有者那一关：没人处理的 inbox 会一直涨。
