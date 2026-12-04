@@ -163,6 +163,9 @@ pub fn status() -> Value {
         /* 正在处理的连接数。门禁是 128，被拒时这个值就是 128 ——
            排查「为什么连不上」只看 conns（累计）是看不出来的。 */
         "active": crate::gateway::active(),
+        /* 生效的门禁上限（默认 128，测试可用 WPA_CONN_MAX 压低）——
+           有它才能一眼分清「没占满」和「门禁没拦住」。 */
+        "connMax": crate::gateway::conn_max_value(),
         "shared": crate::mock::is_running(),
         "port": st.port.load(Ordering::SeqCst),
         "ip": local_ip(),

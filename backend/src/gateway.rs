@@ -177,6 +177,12 @@ fn narrow_to_mock() {
     let _ = rebind(&want, p);
 }
 
+/// 实际生效的连接上限（`WPA_CONN_MAX` 覆盖后的值）。报给 status，
+/// 免得「为什么 9 个连接就没满」这种问题只能靠猜。
+pub fn conn_max_value() -> u64 {
+    conn_max()
+}
+
 /// 正在处理的连接数（并发门禁用的那个）。`conns` 是累计值，说明不了「现在挤不挤」；
 /// 这个才是「为什么新连接被拒」的答案，所以 status 也把它报出来。
 pub fn active() -> u64 {

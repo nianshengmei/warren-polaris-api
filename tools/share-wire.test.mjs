@@ -313,33 +313,42 @@ check('whoami 自己也会限速', whoFirst429 > 0, whoFirst429);
      走 1s/2s/4s 的重传。所以分批建连，再轮询 share/status 的 conns（累计 accept
      数）等它到齐 —— 不靠「睡 1.6 秒应该够了」这种猜测。 */
 console.log('\n[并发门禁]');
-/* 上限在启动时被压到 8（见 spawn 那里）。这里用 10 个连接把它占满，
-   再发探测连接验证第 9 个之后是「明确拒绝」。 */
+/* 上限在启动时被压到 8（见 spawn 那里）。这里用 8 个连接把它占满，
+   再发探测连接验证第 9 个被「明确拒绝」。
+
+   每个 hold 连接发一个**完整的请求头**，声明远大于实际发送量的 Content-Length，
+   然后只滴 body 字节 —— 服务端会稳稳卡在读 body 上。比「连上但一个字节都不发」
+   可靠：那种写法在某些平台上会被当成空请求提前关掉。读超时是按一次读算的，
+   每 4 秒补一个字节就不会超时。 */
 const GATE = 8;
+const HOLD_REQ = 'POST /_wpa/commit?shareId=' + SID + ' HTTP/1.1\r\nHost: x\r\n' +
+  'Content-Length: 999999\r\nConnection: close\r\n\r\n';
 const hold = [];
+let connected = 0;
 const mk = () => {
   const s = net.connect(port, '127.0.0.1');
+  s.on('connect', () => { connected++; try { s.write(HOLD_REQ); } catch (e) { } });
   s.on('error', () => { });
   hold.push(s);
 };
-/* 每 4 秒给 hold 连接补一个字节：读超时是按「一次读」算的，这样它们不会
-   在 10 秒后自己退出，窗口不受超时限制。 */
 const drip = setInterval(() => {
-  for (const s of hold) { try { s.write(' '); } catch (e) { } }
+  for (const s of hold) { try { s.write('x'); } catch (e) { } }
 }, 4000);
 for (let i = 0; i < GATE; i++) mk();
-const activeOf = async () => {
+const statusOf = async () => {
   const s = await call('share/status', {});
-  return ((s && (s.result || s)) || {}).active || 0;
+  return (s && (s.result || s)) || {};
 };
-let peak = 0;
+let st = {};
 for (let i = 0; i < 40; i++) {
   await new Promise((r) => setTimeout(r, 250));
-  peak = await activeOf();
-  if (peak >= GATE) break;
+  st = await statusOf();
+  if ((st.active || 0) >= GATE) break;
   if (hold.length < GATE + 2) mk();
 }
-check('连接真的占住了槽位（active 到 ' + GATE + '）', peak >= GATE, { active: peak, held: hold.length });
+check('门禁上限被压到 ' + GATE + '（WPA_CONN_MAX 生效）', st.connMax === GATE, { connMax: st.connMax });
+check('连接真的占住了槽位（active 到 ' + GATE + '）', (st.active || 0) >= GATE,
+  { active: st.active, connected: connected, held: hold.length });
 let refusedStatus = 0;
 for (let i = 0; i < 20; i++) {
   refusedStatus = parse(await raw(port, WHO)).status;
@@ -352,7 +361,7 @@ check('并发连接占满后，新连接被明确拒绝（503 或直接断开）
 clearInterval(drip);
 hold.forEach((s) => s.destroy());
 await new Promise((r) => setTimeout(r, 800));
-const afterRelease = await activeOf();
+const afterRelease = ((await statusOf()).active) || 0;
 check('连接释放后槽位归零（Drop 守护）', afterRelease === 0, afterRelease);
 const rec = parse(await raw(port, WHO));
 check('连接释放后服务立刻恢复', rec.status === 200 || rec.status === 429, rec.status);
