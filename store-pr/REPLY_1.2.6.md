@@ -1,4 +1,4 @@
-# 对 1.2.5 复审意见的回应（1.2.6）
+# 对 #640 审查意见的回应（1.2.6）
 
 两处必修与八条建议全部处理，发布为 1.2.6（`tag v1.2.6` 指向 `edf1db5`，cross-platform 在 win/mac/linux 三平台绿）。下面所有行号都在 `edf1db5` 上。
 
@@ -57,5 +57,6 @@
 - release 构建绿，5 个平台的 `.dbxp` 与 `release-candidates.json` 都已上传。Windows 包实测：2156279 字节、sha256 `9cb29b89dcf605c2bab101975b25834501d37c325eaa95d77d4b92f60972bb09`，与候选清单逐字节一致。
 - 包内 30 个文件（`manifest.json` 报 `1.2.6`、`LICENSE` 与 `NOTICE` 在包根、`bin/windows-x64/` 只有一个 sidecar），`checksums.json` 29 项与包内实际内容全对，没有测试脚本与截图混进去。
 - 本地：`tools/all.mjs` 26/26；`tools/verify.mjs` 129 项；真 Chrome `check-render` 10、`check-method-xss` 15、`check-body-switch` 21、`check-unlock` 20、`check-lan` 35、`check-collab` 31。
+- 本 PR 由目录同步任务在 release 发布后自动开出，候选只有 `candidates/com.warren.polaris.api.json` 一个文件，5 个 target 的 sha256 / size 与 `release-candidates.json` 逐项一致（windows-x64 的包实测下载解包核对过）。
 
 另外把 Body 区那个实测 bug 也一起修了（点「文件」再点回「JSON」请求体消失）：`mpKeepBody` 寄存原文、只有表单真的填过内容（`mpHasContent`）才写回，启动时自愈旧版本留下的坏状态。回归在 `check-body-switch.mjs`（21 项）。
