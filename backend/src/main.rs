@@ -1008,8 +1008,9 @@ fn handle_mock_start(params: Value) -> Result<Value, PluginError> {
     mock::start(host, port, routes).map_err(|e| PluginError::new(-32000, format!("启动 mock 服务失败：{e}")))
 }
 
-/// 分享服务默认绑 0.0.0.0（要让局域网进来），端口跟 mock 一样是 8787——两者共用
-/// 一个监听。端口被占就往后顺延，实际端口会回到返回值里，UI 必须用它。
+/// 分享服务默认绑回环，端口跟 mock 一样是 8787——两者共用一个监听。
+/// 要让同网段的人连进来，UI 的地址下拉显式传 0.0.0.0。端口被占就往后顺延，
+/// 实际端口会回到返回值里，UI 必须用它。
 fn handle_share_start(params: Value) -> Result<Value, PluginError> {
     /* 兜底只听回环：分享是「我这台机器上的文件」被同网段访问，默认不该
        一开就摊到 0.0.0.0。要局域网访问由 UI 的地址下拉显式传 0.0.0.0 ——

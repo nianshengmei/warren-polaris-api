@@ -101,7 +101,7 @@ fn local_ip() -> String {
 /* ===================== 启动 / 停止 ===================== */
 
 pub fn start(host: &str, want_port: u16, root: &str, fallback: bool) -> Result<Value, String> {
-    let bind_host = if host.trim().is_empty() { "0.0.0.0" } else { host.trim() };
+    let bind_host = if host.trim().is_empty() { "127.0.0.1" } else { host.trim() };
     let root_path = PathBuf::from(root);
     if root.is_empty() {
         return Err("没有指定分享数据目录".to_string());
