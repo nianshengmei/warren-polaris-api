@@ -35,6 +35,23 @@ const PORT_SPAN: u16 = 20;
 /// 同时在处理的连接数上限。以前是「来一个开一个线程、永不设限」：
 /// 一个慢速连接就能占住一个线程，几百个连接就能把进程拖死。
 const CONN_MAX: u64 = 128;
+
+/// 实际生效的连接上限。
+///
+/// 默认就是 128；`WPA_CONN_MAX` 只给测试与诊断用 —— 想在 mac / windows 上验证
+/// 「第 N+1 个连接被拒绝」，把上限压到 8 比在 CI 里压满 128 个真连接稳得多
+/// （那两个平台的 loopback 建连速度撑不住，压不上去就测不到）。夹在 1..4096，
+/// 免得一个手滑的 0 让服务彻底不可用。
+fn conn_max() -> u64 {
+    static M: OnceLock<u64> = OnceLock::new();
+    *M.get_or_init(|| {
+        std::env::var("WPA_CONN_MAX")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|n| *n >= 1 && *n <= 4096)
+            .unwrap_or(CONN_MAX)
+    })
+}
 /// 单连接的读写超时。必须在**读请求之前**设上，否则慢速攻击可以一直挂在读上。
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
 /// 分享端点只收小 JSON（投稿正文加密后也就几百 KB）。
@@ -240,7 +257,7 @@ fn spawn(host: &str, want_port: u16) -> Result<u16, String> {
                         *st.last_peer.lock().unwrap_or_else(|e| e.into_inner()) = peer.clone();
                         /* 并发门禁：超了就回一个 503 再关，别让 129 个慢速连接
                            各占一个线程把进程拖死。 */
-                        if st.active.fetch_add(1, Ordering::SeqCst) >= CONN_MAX {
+                        if st.active.fetch_add(1, Ordering::SeqCst) >= conn_max() {
                             st.active.fetch_sub(1, Ordering::SeqCst);
                             reject_busy(stream);
                             continue;

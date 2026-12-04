@@ -1710,6 +1710,10 @@ ok('未认证的连接不能把进程拖死', () => {
   assert(dispatch.indexOf('set_read_timeout') < dispatch.indexOf('wire::read_request('),
     '超时必须设在读请求之前');
   assert(/CONN_MAX/.test(gw) && /reject_busy\(/.test(gw), '并发连接要有上限');
+  /* 上限要能被测试压到可测规模（mac/windows 的 loopback 压不满 128），
+     但压的值本身要夹紧 —— 一个手滑的 0 就等于把服务关死。 */
+  assert(/fn conn_max\(\)/.test(gw) && /WPA_CONN_MAX/.test(gw), '要有测试钩子');
+  assert(/\*n >= 1 && \*n <= 4096/.test(gw), 'WPA_CONN_MAX 要夹在 1..4096');
   /* 1.2.6：超长头行以前被当成「头读完了」继续往下走，剩下的字节喂给下一条头。 */
   assert(/enum LineErr/.test(w) && /TooLong/.test(w), '超长和流结束必须分开');
   const headLoop = w.split('let mut headers')[1].split('let (raw_path')[0];
