@@ -295,22 +295,45 @@ for (let i = 0; i < 140; i++) {
 check('whoami 自己也会限速', whoFirst429 > 0, whoFirst429);
 
 /* ---------- 7. 并发门禁 ---------- */
-/* 128 个「连上但不发请求」的连接就能让每个线程各占 10 秒（读超时）。
-   以前没有上限，几百个就能把进程拖死；现在第 N+1 个直接 503。 */
+/* 128 个「连上但不把请求发完」的连接就能让每个线程各占着（读超时 10 秒）。
+   以前没有上限，几百个就能把进程拖死；现在第 N+1 个直接拒绝。
+
+   两个坑：
+   · 读超时是按「一次读」算的 —— 每 4 秒补一个字节就能让这些连接一直挂着，
+     否则先到的那些会在 10 秒后自己退出，窗口根本不够。
+   · Windows 的 listen backlog 只有 128，一次涌 130 个 SYN 会被丢掉一部分、
+     走 1s/2s/4s 的重传。所以分批建连，再轮询 share/status 的 conns（累计 accept
+     数）等它到齐 —— 不靠「睡 1.6 秒应该够了」这种猜测。 */
 console.log('\n[并发门禁]');
-const HOLD = 140;
+const HOLD = 130;
+const connsOf = async () => {
+  const s = await call('share/status', {});
+  return ((s && (s.result || s)) || {}).conns || 0;
+};
+const baseConns = await connsOf();
 const hold = [];
+const drip = setInterval(() => {
+  for (const s of hold) { try { s.write(' '); } catch (e) { } }
+}, 4000);
 for (let i = 0; i < HOLD; i++) {
   const s = net.connect(port, '127.0.0.1');
   s.on('error', () => { });
   hold.push(s);
+  if (i % 16 === 15) await new Promise((r) => setTimeout(r, 50));
 }
-await new Promise((r) => setTimeout(r, 1600));
+let accepted = 0;
+for (let i = 0; i < 80; i++) {
+  await new Promise((r) => setTimeout(r, 250));
+  accepted = (await connsOf()) - baseConns;
+  if (accepted >= HOLD) break;
+}
+check('并发连接都进了 accept（' + accepted + '/' + HOLD + '）', accepted >= HOLD, accepted);
 const busy = parse(await raw(port, WHO));
 /* 门禁在 accept 阶段就把连接关掉：请求字节还没被读，内核会发 RST，
    503 那几行不一定读得到。所以「503 或一个字节都没收到」都算明确拒绝 ——
    要证的是它没把连接挂在那里，而不是那个状态码的字节。 */
 check('并发连接占满 → 明确拒绝（503，或直接断开）', busy.status === 503 || busy.status === 0, busy.status);
+clearInterval(drip);
 hold.forEach((s) => s.destroy());
 await new Promise((r) => setTimeout(r, 800));
 const rec = parse(await raw(port, WHO));
