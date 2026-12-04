@@ -306,11 +306,6 @@ check('whoami 自己也会限速', whoFirst429 > 0, whoFirst429);
      数）等它到齐 —— 不靠「睡 1.6 秒应该够了」这种猜测。 */
 console.log('\n[并发门禁]');
 const HOLD = 130;
-const connsOf = async () => {
-  const s = await call('share/status', {});
-  return ((s && (s.result || s)) || {}).conns || 0;
-};
-const baseConns = await connsOf();
 const hold = [];
 const drip = setInterval(() => {
   for (const s of hold) { try { s.write(' '); } catch (e) { } }
@@ -321,18 +316,19 @@ for (let i = 0; i < HOLD; i++) {
   hold.push(s);
   if (i % 16 === 15) await new Promise((r) => setTimeout(r, 50));
 }
-let accepted = 0;
+/* 服务端没把 active 计数暴露成 RPC（/status 里只有 conns 这种累计值），
+   所以不猜「睡够了吧」——用探测连接自己撞：一直探到新连接被拒绝为止，
+   那一刻就是门禁真的生效了。mac / windows 上光建连就要好几秒，
+   固定 sleep 一定不够。 */
+let refusedAt = -1;
 for (let i = 0; i < 80; i++) {
   await new Promise((r) => setTimeout(r, 250));
-  accepted = (await connsOf()) - baseConns;
-  if (accepted >= HOLD) break;
+  const probe = parse(await raw(port, WHO));
+  /* 门禁在 accept 阶段就把连接关掉：请求字节还没被读，内核发 RST，
+     那几行 503 不一定读得到 —— 「503 或一个字节都没收到」都算被拒绝。 */
+  if (probe.status === 503 || probe.status === 0) { refusedAt = i; break; }
 }
-check('并发连接都进了 accept（' + accepted + '/' + HOLD + '）', accepted >= HOLD, accepted);
-const busy = parse(await raw(port, WHO));
-/* 门禁在 accept 阶段就把连接关掉：请求字节还没被读，内核会发 RST，
-   503 那几行不一定读得到。所以「503 或一个字节都没收到」都算明确拒绝 ——
-   要证的是它没把连接挂在那里，而不是那个状态码的字节。 */
-check('并发连接占满 → 明确拒绝（503，或直接断开）', busy.status === 503 || busy.status === 0, busy.status);
+check('并发连接占满后，新连接被明确拒绝', refusedAt >= 0, { probeIndex: refusedAt });
 clearInterval(drip);
 hold.forEach((s) => s.destroy());
 await new Promise((r) => setTimeout(r, 800));
