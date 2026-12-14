@@ -50,7 +50,8 @@
     edgeTop: 20,       /* 右缘箭头垂直位置（%.work 高度）；可拖动，记在这里 */
     feX: 0,            /* S3.1：浮层相对基础盒的位移（px），拖动标题条改这里，双击标题条归零 */
     feY: 0,
-    feGrow: 0,         /* S3.4：下边界往下拉了多少 px（0 = 默认贴着响应区上沿），双击下边把手归零 */
+    feGrow: 0,         /* 旧字段：下边界曾把响应区「吃掉」多少 px。1.2.8 起并进 --reqH，
+                        * 只在 migrateFeGrow() 里读一次，之后恒为 0 */
     fontSize: FS_DEF,  /* S3.2：编辑器字号（px），Ctrl+滚轮改、Ctrl+0 复位 */
     dir: '',
     path: '',
@@ -554,7 +555,7 @@
       '  </div>',
       '</div>',
       '<div class="pa-fe-foot"><span id="paFeFoot">—</span><span class="pa-fe-cf" id="paFeConflict" hidden></span><span class="sp"></span><span id="paFeFootHint">▶ 运行该请求 · Ctrl+S 保存 · Tab 缩进</span></div>',
-      '<div class="pa-fe-grip" id="paFeGrip" title="按住往下拖，浮层就变大 · 双击复位"><i></i></div>'
+      '<div class="pa-fe-grip" id="paFeGrip" title="按住上下拖：请求区变高，响应区跟着变矮（不遮挡）· 双击复位"><i></i></div>'
     ].join('\n');
     host.appendChild(d);
 
@@ -583,6 +584,7 @@
    * 收起 ≠ 关闭：文件、光标位置、折叠状态、未保存内容都留着，点箭头原样回来。 */
   function enterMode() {
     if (!pane) return;
+    migrateFeGrow();          /* 老偏好的 feGrow 并进 --reqH，量之前先并掉 */
     layoutLayer();
     pane.classList.remove('off');
     if (edge) edge.classList.remove('on');
@@ -619,12 +621,12 @@
     pane.style.top = Math.max(0, top) + 'px';
     pane.style.right = Math.max(0, right) + 'px';
     feBaseBottom = Math.max(0, bottom);
-    /* 先把下边界落到「基准 - 当前 grow」上（这里先不扣标题条的位移）：
-     * 紧接着的 clampFePos() 要量 offsetHeight，量到的必须是真实高度。
+    /* 下边界就是「响应区上沿」：请求区被下把手抬高多少，这里就跟着退多少，
+     * 两者用的是同一个数（--reqH），所以不会出现浮层盖住响应框的情况。
+     * 先落地再量高度：紧接着的 clampFePos() 要量 offsetHeight，量到的必须是真实高度。
      * 若留给 CSS 初值 bottom:0，会量成「铺满工作区」的高度，
      * 上限变小 → 上次拖到下面的 feY 一重启就被夹回 0。 */
-    var g0 = Math.max(0, Math.min(Number(S.feGrow) || 0, feBaseBottom));
-    pane.style.bottom = Math.max(0, feBaseBottom - g0) + 'px';
+    pane.style.bottom = Math.max(0, feBaseBottom) + 'px';
     /* 收起时要整块滑出 .work 右边界：位移量按工作区宽度算，
      * 左右分栏时浮层比工作区窄，100% 不够（会露出一截盖在响应框上）。 */
     pane.style.setProperty('--fe-slide', Math.round(wr.width) + 'px');
@@ -632,7 +634,6 @@
     var c = clampFePos(S.feX, S.feY);
     S.feX = c.x; S.feY = c.y;
     applyFePos();
-    /* 夹完位置再算高度上限：maxFeGrow 依赖最终的 S.feY */
     applyFeGrow();
   }
 
@@ -656,31 +657,48 @@
   }
 
   /* ===================== S3.4：拖下边界把浮层拉大 =====================
-   * 浮层默认只盖「请求编辑区」（bottom 贴着响应区上沿）。往下拖 = 把 bottom 吃掉，
-   * 最多吃到 0（铺满工作区），拖回去就还原。左右分栏时浮层本来就贴着工作区底，
-   * 没有可拉的量，把手直接藏起来。 */
-  function maxFeGrow(base) {
-    base = base == null ? feBaseBottom : base;
-    /* 标题条拖过（S.feY > 0）时整块已经下移，底部更贴 .work 底：
-     * 还能吃掉的量要相应变少，否则拉到底会有一截被 .work 裁掉、看着像拉不动。 */
-    return Math.max(0, base - Math.max(0, Math.round(S.feY)));
+   * 浮层贴着「请求编辑区」下沿，这条下边界其实就是上下分栏的分隔线。
+   * 拉它 = 把请求区抬高，响应区跟着变矮 —— 和拖 #divider 是同一件事，
+   * 共用 app.js 的 POLARIS_LAYOUT.setReqH，一套夹取规则，两个把手不会打架。
+   * 关键区别：响应区是「变小」不是「被盖住」，所以拉大之后结果仍在视野里，
+   * 不用再把 .http 拉回去才找得到。左右分栏没有上下可拉的量，把手藏起来。 */
+  function layoutApi() { return window.POLARIS_LAYOUT || null; }
+
+  function feGripUsable() {
+    var L = layoutApi();
+    if (!L || !L.setReqH || !L.box) return false;
+    var sp = document.querySelector('#split');
+    if (sp && sp.classList.contains('h')) return false;
+    return !!L.box();
   }
 
+  /* 老偏好里的 feGrow 记的是「吃掉响应区的高度」。这份量并进请求区高度里，
+   * 否则升级后那一截还压在响应框上，看着像把手拉不动。只迁一次。 */
+  function migrateFeGrow() {
+    var g = Math.max(0, Math.round(Number(S.feGrow) || 0));
+    if (!g) return;
+    S.feGrow = 0;
+    var L = layoutApi();
+    if (L && L.setReqH) L.setReqH((L.reqH() || 0) + g, true);
+    savePrefs();
+  }
+
+  /* 现在只剩「把手该不该出现」这一件事：左右分栏、或没有布局接口时藏起来 */
   function applyFeGrow() {
     if (!pane) return;
-    var base = Math.max(0, feBaseBottom);
-    var max = maxFeGrow(base);
-    var grow = Math.max(0, Math.min(Number(S.feGrow) || 0, max));
-    pane.style.bottom = Math.max(0, base - grow) + 'px';
     var g = pane.querySelector('.pa-fe-grip');
-    if (g) g.classList.toggle('off', max <= 0);
+    if (g) g.classList.toggle('off', !feGripUsable());
   }
 
   function resetFeGrow(silent) {
-    S.feGrow = 0;
-    applyFeGrow();
+    var L = layoutApi();
+    if (L && L.setReqH) {
+      L.setReqH(240, true);
+      layoutLayer();
+      syncGutter();
+    }
     savePrefs();
-    if (!silent) toast('浮层高度已复位');
+    if (!silent) toast('请求区高度已复位');
   }
 
   function bindFeResize() {
@@ -689,12 +707,21 @@
     if (!grip) return;
     var dg = null, raf = 0, nv = 0;
 
+    /* 每帧：写高度 → 重新量浮层下边界（响应区上沿已经动了）→ 补 gutter */
+    function applyH(v) {
+      var L = layoutApi();
+      if (!L || !L.setReqH) return;
+      L.setReqH(v, false);
+      layoutLayer();
+      syncGutter();
+    }
+
     grip.addEventListener('pointerdown', function (e) {
       if (e.button !== 0 || !S.open || S.collapsed) return;
-      var max = maxFeGrow();
-      if (max <= 0) return;                       /* 左右分栏：本来就到底了 */
-      dg = { id: e.pointerId, y0: e.clientY, g0: Math.min(Number(S.feGrow) || 0, max), max: max, live: false };
-      nv = dg.g0;
+      if (!feGripUsable()) return;                /* 左右分栏 / 无布局接口 */
+      var L = layoutApi(), b = L.box();
+      dg = { id: e.pointerId, y0: e.clientY, h0: L.reqH() || 0, min: b.min, max: b.max, live: false };
+      nv = dg.h0;
       try { grip.setPointerCapture(e.pointerId); } catch (err) { }
       e.preventDefault();
       e.stopPropagation();
@@ -708,11 +735,10 @@
         dg.live = true;
         pane.classList.add('resizing');
       }
-      nv = Math.max(0, Math.min(dg.max, dg.g0 + dy));
+      nv = Math.max(dg.min, Math.min(dg.max, dg.h0 + dy));
       if (!raf) raf = requestAnimationFrame(function () {
         raf = 0;
-        S.feGrow = nv;
-        applyFeGrow();
+        applyH(nv);
       });
     });
 
@@ -722,9 +748,10 @@
       dg = null;
       if (raf) {          /* 最后一帧还没落地：补上 */
         cancelAnimationFrame(raf); raf = 0;
-        S.feGrow = nv;
-        applyFeGrow();
+        applyH(nv);
       }
+      var L = layoutApi();
+      if (live && L && L.setReqH) L.setReqH(nv, true);   /* 落偏好 */
       pane.classList.remove('resizing');
       try { grip.releasePointerCapture(id); } catch (err) { }
       if (live) { savePrefs(); syncScroll(); }

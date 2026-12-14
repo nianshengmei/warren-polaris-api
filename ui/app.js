@@ -3247,6 +3247,31 @@ function bindEvents(){
 /* DBX 无代理按钮（顶栏未渲染 proxyBtn）；applyProxyBtn 保留为空操作以兼容 initApi 调用 */
 function applyProxyBtn(){ /* no-op: DBX 沙箱无本地中继代理 */ }
 
+/* 请求区高度：拖分隔条和拖 .http 浮层的下把手是同一件事，夹取规则只此一份。
+ * 以前两边各管一段 —— 浮层只把 bottom 往下吃，盖住响应区却不让它缩，
+ * 于是把浮层拉大之后响应框被压在底下，还得再拉回去才看得见结果。 */
+const MIN_REQ_H=80, MIN_RES_H=120;
+function reqBox(){
+  const sp=$('#split'); if(!sp) return null;
+  const r=sp.getBoundingClientRect();
+  const dv=$('#divider'), dh=dv?dv.getBoundingClientRect().height:8;
+  const avail=Math.max(MIN_REQ_H, Math.round(r.height-dh));   /* 去掉分隔条本身 */
+  return { min:MIN_REQ_H, max:Math.max(MIN_REQ_H, avail-MIN_RES_H), avail };
+}
+/* 当前真实高度：量 DOM 而不是读 ui.reqH —— 窗口变小/首帧之前那个数可能是旧的 */
+function currentReqH(){
+  const q=$('.req-region'), r=q&&q.getBoundingClientRect();
+  return r&&r.height>0?Math.round(r.height):(ui.reqH||240);
+}
+function setReqH(h, commit){
+  const sp=$('#split'), b=reqBox(); if(!sp||!b) return 0;
+  const v=Math.round(Math.max(b.min, Math.min(b.max, Number(h)||0)));
+  ui.reqH=v; sp.style.setProperty('--reqH',v+'px');
+  if(commit) persist();
+  return v;
+}
+/* http-editor.js 的下把手走这里：浮层贴着请求区下沿，抬边界就是抬请求区 */
+window.POLARIS_LAYOUT={ reqH:currentReqH, setReqH, box:reqBox };
 /* 分隔条拖拽（适配上下/左右，窄面板友好） */
 function bindDividerDrag(){
   const div=$('#divider'), split=$('#split'); if(!div||!split)return;
@@ -3254,7 +3279,7 @@ function bindDividerDrag(){
   div.addEventListener('mousedown',e=>{ dragging=true; document.body.style.cursor=ui.layout==='h'?'col-resize':'row-resize'; document.body.style.userSelect='none'; e.preventDefault(); });
   document.addEventListener('mousemove',e=>{ if(!dragging)return; const r=split.getBoundingClientRect();
     if(ui.layout==='h'){ const w=Math.max(160,Math.min(Math.max(60,r.width-180),e.clientX-r.left)); ui.reqW=w; split.style.setProperty('--reqW',w+'px'); }
-    else{ const h=Math.max(80,Math.min(Math.max(80,r.height-120),e.clientY-r.top)); ui.reqH=h; split.style.setProperty('--reqH',h+'px'); } });
+    else setReqH(e.clientY-r.top, false); });
   document.addEventListener('mouseup',()=>{ if(dragging){ dragging=false; document.body.style.cursor=''; document.body.style.userSelect=''; persist(); } });
 }
 /* 表格单元格悬停浮层：显示完整内容（截断或较长时） */
