@@ -728,6 +728,23 @@
       });
     }
 
+    /* 复制粘贴一整段会把 `# @interface_id` 一起带过来，两段就成了同一个身份。
+     * 后果不只是侧栏两条一起高亮：tab 绑定按这个 id 找段落，点第二条会打开第一条；
+     * 调用历史也按这个 id 归档，两段会混进同一份记录。
+     * 这里只负责报出来、不动任何字节 —— 换新 id 放在写盘前做（ui/http-editor.js 的 doSave
+     * 调 POLARIS_IDENTITY.dedupe），因为读盘就改用户的文件不合适。 */
+    var seenIface = Object.create(null);
+    requests.forEach(function (r) {
+      if (!r || !r.interfaceId) return;
+      var first = seenIface[r.interfaceId];
+      if (!first) { seenIface[r.interfaceId] = r; return; }
+      /* 行号取 @interface_id 那一行本身（不是请求首行），用户照着提示能直接改到 */
+      var at = r.interfaceIdLine || r.line;
+      var firstAt = first.interfaceIdLine || first.line;
+      warnings.push('第 ' + at + ' 行的 @interface_id「' + r.interfaceId + '」与第 ' + firstAt +
+        ' 行（' + (first.name || '未命名') + '）重复：两段的调用历史会混在一起，保存时会自动给这一行换一个新的');
+    });
+
     var result = {
       fileName: sourceFile,
       fileId: fileId,
