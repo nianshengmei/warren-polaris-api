@@ -48,8 +48,9 @@ npm run check:render
 | `check-collab.mjs` | 异步投稿全链路：提交 → 预览 → 采纳 → 强制下发 |
 | `check-dup-id.mjs` | 复制粘贴出来的重复 `@interface_id`：侧栏只亮一条、条目带 `!` 记号、点开时说清跟哪一段撞了；反向验证「id 撞了会亮两条」 |
 | `check-dup-save.mjs` | 真文件保存一次：后出现的那段换新 id、第一个保持原值、其它字节一行不改；连存两次文件不再变 |
+| `check-editor-split.mjs` | 拖 .http 下把手：请求区变高、响应区跟着变矮（不遮挡），两者之和不变；拉到底留最小可视高度、双击复位、收起后拖分隔条再展开仍贴着上沿；反向验证「只吃 bottom 会盖住响应区」 |
 
-`check-unlock` / `check-lan` / `check-collab` / `check-dup-save` 需要先起 dev-server（它把 `invoke`
+`check-unlock` / `check-lan` / `check-collab` / `check-dup-save` / `check-editor-split` 需要先起 dev-server（它把 `invoke`
 落到真实文件系统与真实网络）：
 
 ```bash
@@ -59,6 +60,7 @@ node verify-ui/check-unlock.mjs
 node verify-ui/check-lan.mjs
 node verify-ui/check-collab.mjs
 node verify-ui/check-dup-save.mjs
+node verify-ui/check-editor-split.mjs
 ```
 
 `check-render` / `check-method-xss` / `check-body-switch` / `check-dup-id` 用 `file://` 打开

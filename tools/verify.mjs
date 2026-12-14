@@ -879,18 +879,25 @@ ok('0.9.0：四个版本位一致，自用包脚本与验收清单在位', () =>
   assert(read('README.md').includes('v0.9.0'), 'README 版本历史里要有 0.9.0');
 });
 
-ok('S3.4：浮层下边界可拖（把手 / 夹取 / 落偏好都在）', () => {
-  const ed = read('ui/http-editor.js');
+ok('S3.4：浮层下把手 = 上下分栏的分隔线（抬高请求区，响应区跟着变矮）', () => {
+  const ed = read('ui/http-editor.js'), app = read('ui/app.js');
   assert(/pa-fe-grip/.test(ed), '缺下边界把手 DOM');
   assert(/bindFeResize\(\)/.test(ed), '把手没绑事件');
-  assert(/function applyFeGrow/.test(ed), '缺统一的高度应用函数');
-  assert(/S\.feGrow/.test(ed) && /feGrow:\s*Math\.round/.test(ed), 'feGrow 必须落偏好');
-  assert(/feBaseBottom\s*-\s*grow|base\s*-\s*grow/.test(ed), 'bottom 必须由基准减 grow 算出来');
-  assert(/maxFeGrow\(base\)/.test(ed) && /S\.feY/.test(ed), '上限要考虑标题条拖过的位移');
+  /* 把手以前只把 bottom 往下吃 —— 那是「盖住」响应区，盖完还得拉回去才看得见结果 */
+  assert(!/\.bottom\s*=\s*Math\.max\(0,\s*base\s*-\s*grow\)/.test(ed), '不能再用 bottom 吃掉响应区');
+  assert(/POLARIS_LAYOUT/.test(ed) && /L\.setReqH\(v, false\)/.test(ed), '拖把手要落到请求区高度上');
+  assert(/function feGripUsable/.test(ed) && /classList\.contains\('h'\)/.test(ed), '左右分栏时把手要藏');
+  assert(/function migrateFeGrow/.test(ed) && /S\.feGrow = 0/.test(ed), '旧的 feGrow 要迁进请求区高度');
+  assert(/feGrow:\s*Math\.round/.test(ed), 'feGrow 字段先留着，迁移完才算干净');
   assert(/dblclick/.test(ed) && /resetFeGrow/.test(ed), '双击把手要能复位');
   assert(/\.pa-fe-grip\{[^}]*cursor:ns-resize/.test(ed), '把手要给出可拖的光标');
-  assert(/\.pa-fe-grip\.off\{display:none\}/.test(ed), '左右分栏（无处可拉）时把手要能藏起来');
-  /* 不许把上下分栏的基准写成 0 —— 那等于默认就铺满 */
+  assert(/\.pa-fe-grip\.off\{display:none\}/.test(ed), '无处可拉时把手要能藏起来');
+  /* 夹取规则只留一份：分隔条也不能自己拍一个数 */
+  assert(/function reqBox\(\)/.test(app) && /function setReqH\(h, commit\)/.test(app), '缺共享的请求区高度夹取');
+  assert(/window\.POLARIS_LAYOUT=\{ reqH:currentReqH, setReqH, box:reqBox \}/.test(app), '布局接口要暴露给浮层');
+  assert(/else setReqH\(e\.clientY-r\.top, false\)/.test(app), '分隔条也要走同一个 setReqH');
+  assert(/const MIN_REQ_H=80, MIN_RES_H=120/.test(app), '请求区/响应区的最小高度要写在一处');
+  /* 基准下边界仍然来自 layoutLayer 量出来的值，不许写死 */
   assert(/feBaseBottom = Math\.max\(0, bottom\)/.test(ed), '基准下边界必须来自 layoutLayer 量出来的值');
 });
 
