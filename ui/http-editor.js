@@ -2211,6 +2211,50 @@
     E.save._ft = setTimeout(function () { E.save.classList.remove('flash'); }, 320);
   }
 
+  /* ============ 重复 @interface_id：写盘前收口 ============
+   * 复制粘贴一整段会把 `# @interface_id` 一起带过来，两段就成了同一个身份。
+   * 投影层已经保证侧栏里的 id 唯一（ui/http-store.js 的 seenId），这里负责把**文件**修好：
+   * 保留第一次出现的值，后面重复的那一行换一个新的 8 位 base36，然后照常写盘。
+   * 只动 id 值那一处，别的行一个字节都不改（dedupe 是在原行上做替换，不重序列化）。 */
+  function dedupeIds(text) {
+    var I = window.POLARIS_IDENTITY;
+    if (!I || !I.dedupe || !text) return { text: text, replaced: [] };
+    try {
+      var r = I.dedupe(text);
+      return {
+        text: r && typeof r.text === 'string' ? r.text : text,
+        replaced: (r && r.replaced) || []
+      };
+    } catch (e) {
+      return { text: text, replaced: [] };      /* 校验出岔子不能挡住保存 */
+    }
+  }
+
+  /* 把换过 id 的文本放回编辑区，并让光标停在原处（替换点之前的长度差累加）。
+   * 不回写的话下一次保存又会把旧 id 写回去；折叠状态下 rebuild 会重算投影，
+   * 所以顺序是「改 S.text → rebuild → 恢复光标」。 */
+  function adoptDedupedText(text, replaced) {
+    var caret = (ta && !hasFolds()) ? ta.selectionStart : null;
+    if (caret != null && replaced && replaced.length) {
+      var lines = S.text.split('\n');
+      var starts = [], p = 0, i;
+      for (i = 0; i < lines.length; i++) { starts[i] = p; p += lines[i].length + 1; }
+      replaced.forEach(function (ed) {
+        var row = lines[ed.line - 1];
+        if (row == null) return;
+        var col = row.indexOf(ed.from);
+        if (col < 0) return;
+        if (starts[ed.line - 1] + col < caret) caret += (ed.to.length - ed.from.length);
+      });
+    }
+    S.text = text;
+    S.dirty = true;
+    rebuild();
+    clearTimeout(parseTimer);
+    reparse();
+    if (caret != null && ta) { try { ta.setSelectionRange(caret, caret); } catch (e) { } }
+  }
+
   /* 保存：可反复点。未绑定磁盘 → 自动转「另存为」，绝不静默失败。
    * mock 例外：它问的是「放哪个 collection」（app.js 的 saveNewMock），不是系统另存为 ——
    * 从「+」开出来的那份草稿没有任何路径，落盘位置要由侧栏映射决定才能挂上。 */
@@ -2227,6 +2271,16 @@
       return false;
     }
     var content = docText();
+    /* 复制段落后 @interface_id 会重样：写盘前统一收口，只保留第一次出现的值。
+     * 这一步在「自动保存」路径上也生效 —— 粘贴完 900ms 后自己就修好了。 */
+    var dd = dedupeIds(content);
+    if (dd.replaced.length) {
+      content = dd.text;
+      adoptDedupedText(dd.text, dd.replaced);
+      var what = dd.replaced.map(function (x) { return '第 ' + x.line + ' 行 ' + x.from + '→' + x.to; }).join('，');
+      setStatus('已自动换掉重复的 @interface_id：' + what, 'ok');
+      toast('已换掉 ' + dd.replaced.length + ' 个重复的 @interface_id');
+    }
     if (await diskChanged()) {
       if (manual) toast('磁盘上的文件已被外部修改：用底部「覆盖 / 载入」决定保留哪一份');
       return false;
