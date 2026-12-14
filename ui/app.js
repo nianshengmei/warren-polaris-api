@@ -1009,6 +1009,25 @@ function renderMissingFile(node){
   return item;
 }
 
+/* 这一段和同文件里另一段用了同一个 @interface_id —— 复制粘贴整段的常见后果。
+ * 投影层已经把两段的 id 分开了（见 http-store.js 的 seenId），所以点击不会串到
+ * 另一个 tab；但调用历史仍按这个 id 归档，两段会混进同一份记录。点的时候就说一句，
+ * 比等用户自己在「提醒」里翻到更早发现问题。 */
+function twinIfaceOf(g,r){
+  if(!g || !r || !r.interfaceId) return null;
+  const list=g.requests||[];
+  for(let i=0;i<list.length;i++){ const x=list[i]; if(x!==r && x.interfaceId===r.interfaceId) return x; }
+  return null;
+}
+function warnTwinIface(g,r){
+  const twin=twinIfaceOf(g,r);
+  if(!twin) return false;
+  const ln=(twin.httpSource&&twin.httpSource.line)||'?';
+  setStatus('「'+r.name+'」与第 '+ln+' 行的请求「'+twin.name+'」用了同一个 @interface_id（'+r.interfaceId+'）：两段历史会混在一起，保存这段时会自动换一个新的','warn');
+  toast('与「'+twin.name+'」的身份重复');
+  return true;
+}
+
 /* 一个文件分组（含请求行）。返回 null 表示被搜索过滤掉了。 */
 function renderFileGroup(g,q,stat){
     const matched=g.requests.filter(r=>!q||r.name.toLowerCase().includes(q)||r.url.toLowerCase().includes(q));
@@ -1068,8 +1087,17 @@ function renderFileGroup(g,q,stat){
       item.innerHTML=`<span class="mb ${methodColor(r.method)}">${esc(r.method)}</span><span class="rn">${esc(r.name)}</span>`;
       const rn=el('button','rx rr','✎'); rn.title='重命名'; rn.onclick=e=>{e.stopPropagation();renameSaved(g,r);};
       const x=el('button','rx','✕'); x.title='删除'; x.onclick=e=>{e.stopPropagation();deleteSaved(g,r);};
+      /* 身份重复的条目常驻一个记号：状态条会被「已载入…」之类的下一次操作盖掉，
+       * 这个记号不会 —— 下次再看见也还在。 */
+      const twin=twinIfaceOf(g,r);
+      if(twin){
+        item.classList.add('has-dup-id');
+        const mk=el('i','dup-mark','!');
+        mk.title='这一段的 @interface_id「'+r.interfaceId+'」与「'+twin.name+'」相同：两段的历史会混在一起，保存这段时会自动换一个新的';
+        item.append(mk);
+      }
       item.append(rn,x);
-      item.onclick=()=> isMock?openMockAt(g.path,r):openSaved(r);
+      item.onclick=()=>{ warnTwinIface(g,r); if(isMock)openMockAt(g.path,r); else openSaved(r); };
       const nameEl=item.querySelector('.rn');
       if(nameEl) nameEl.ondblclick=e=>{ e.stopPropagation(); renameSaved(g,r); };
       /* 拖拽：同一文件内调顺序 = 整段搬移（S2.5d）；跨文件搬段仍不做（会丢注释，留 1.0.1） */
