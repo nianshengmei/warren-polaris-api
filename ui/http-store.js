@@ -672,6 +672,12 @@
     var bodyTypeMap = { json: 'json', form: 'form', none: 'none', multipart: 'multipart' };
 
     return (list || []).map(function (c) {
+      /* id 必须在一份快照里唯一。@interface_id 是手写/复制来的，不保证唯一：
+       * 两段共用同一个值时，侧栏会把两条一起标成「当前」，点击也会命中同一个 tab
+       * （openSaved 按 savedId 找已开的 tab），保存更会写回错段。
+       * 约定：第一次出现的沿用 @interface_id（跨会话稳定），后面重复的退回「路径#行号」。
+       * 文件本身不动 —— 真正换新 id 在写盘前做（ui/http-editor.js 的 doSave）。 */
+      var seenId = Object.create(null);
       var group = {
         id: c.path,
         name: c.name,
@@ -709,8 +715,15 @@
               };
             });
           }
+          var rid = r.interfaceId && !seenId[r.interfaceId] ? r.interfaceId : (c.path + '#' + r.line);
+          if (seenId[rid]) {                    /* 行号也撞上（没有 line 的旧数据）：再退一档 */
+            var n = 2;
+            while (seenId[rid + '~' + n]) n++;
+            rid = rid + '~' + n;
+          }
+          seenId[rid] = 1;
           return {
-            id: r.interfaceId || (c.path + '#' + r.line),
+            id: rid,
             interfaceId: r.interfaceId || null,
             name: r.title || r.name,
             tag: r.tag || '',
