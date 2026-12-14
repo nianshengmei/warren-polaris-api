@@ -132,6 +132,48 @@ async function main() {
     assert.equal(g1.requests[g1.requests.length - 1].name, '新接口');
   });
 
+  await ok('两段共用一个 @interface_id：投影 id 必须唯一，解析时给出重复告警', async () => {
+    const p = path.join(dir, 'dup-id.http');
+    fs.writeFileSync(p, [
+      '# 复制粘贴出来的文件',
+      '',
+      '### 清空接口',
+      '# @name 清空接口',
+      '# @interface_id login001',
+      'POST https://x/a',
+      '',
+      '### 白名单',
+      '# @name 白名单',
+      '# @interface_id login001',
+      'POST https://x/b',
+      ''
+    ].join('\n'), 'utf8');
+    const c = (await store.list()).find((x) => x.name === 'dup-id');
+    const g = S.toLegacyCollections([c])[0];
+    assert.equal(g.requests.length, 2);
+    // 第一条沿用文件里的身份（跨会话稳定），第二条退回「路径#行号」
+    assert.equal(g.requests[0].id, 'login001');
+    assert.equal(g.requests[1].id, p + '#11');
+    assert.equal(new Set(g.requests.map((r) => r.id)).size, 2, '投影里 id 撞了 = 侧栏两条一起高亮、点击串 tab');
+    // 告警指向 @interface_id 那一行本身（第 10 行），不是请求首行（第 11 行）
+    assert.ok(
+      c.warnings.some((w) => /第 10 行/.test(w) && /第 5 行/.test(w) && /重复/.test(w)),
+      JSON.stringify(c.warnings)
+    );
+  });
+
+  await ok('三个段落都重复时逐条告警，投影 id 三条全不同', async () => {
+    const p = path.join(dir, 'dup3.http');
+    const seg = (n, path) => ['### ' + n, '# @interface_id same001', 'GET ' + path, ''].join('\n');
+    fs.writeFileSync(p, '# 三个同 id\n\n' + seg('甲', 'https://x/1') + '\n' + seg('乙', 'https://x/2') + '\n' + seg('丙', 'https://x/3'), 'utf8');
+    const c = (await store.list()).find((x) => x.name === 'dup3');
+    const g = S.toLegacyCollections([c])[0];
+    assert.equal(g.requests.length, 3);
+    assert.equal(g.requests[0].id, 'same001');
+    assert.equal(new Set(g.requests.map((r) => r.id)).size, 3);
+    assert.equal(c.warnings.filter((w) => /重复/.test(w)).length, 2, '第二条和第三条各报一次');
+  });
+
   fs.rmSync(dir, { recursive: true, force: true });
   console.log('\n' + pass + ' checks passed');
 }

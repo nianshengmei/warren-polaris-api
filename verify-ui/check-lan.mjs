@@ -41,6 +41,9 @@ page.on('console', (m) => { if (m.type() === 'error') errs.push('console: ' + m.
 
 await page.goto(BASE + '/', { waitUntil: 'domcontentloaded' });
 await page.waitForSelector('#lanBtn', { timeout: 15000 });
+/* 元素在 ≠ 事件已绑：#lanBtn 的 onclick 要等 initApi 跑完才挂上。
+ * 只等元素会出现「点了没反应」，等着模块就位再点。 */
+await page.waitForFunction(() => !!window.POLARIS_LANPAGE && !!window.POLARIS_API, null, { timeout: 15000 });
 
 /* ---------- 打开面板 ---------- */
 console.log('\n[面板]');

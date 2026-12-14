@@ -46,8 +46,10 @@ npm run check:render
 | `check-unlock.mjs` | 身份创建 → 刷新回锁 → 解锁流程（`sandbox` iframe 里没有 `window.prompt`） |
 | `check-lan.mjs` | 身份落盘不含明文口令、分享真的在监听、token 门禁真的挡人、**接收链路（ping → receive，指纹匹配/不匹配）** |
 | `check-collab.mjs` | 异步投稿全链路：提交 → 预览 → 采纳 → 强制下发 |
+| `check-dup-id.mjs` | 复制粘贴出来的重复 `@interface_id`：侧栏只亮一条、条目带 `!` 记号、点开时说清跟哪一段撞了；反向验证「id 撞了会亮两条」 |
+| `check-dup-save.mjs` | 真文件保存一次：后出现的那段换新 id、第一个保持原值、其它字节一行不改；连存两次文件不再变 |
 
-`check-unlock` / `check-lan` / `check-collab` 需要先起 dev-server（它把 `invoke`
+`check-unlock` / `check-lan` / `check-collab` / `check-dup-save` 需要先起 dev-server（它把 `invoke`
 落到真实文件系统与真实网络）：
 
 ```bash
@@ -56,7 +58,8 @@ PORT=8899 node dev/dev-server.mjs      # 另开一个终端
 node verify-ui/check-unlock.mjs
 node verify-ui/check-lan.mjs
 node verify-ui/check-collab.mjs
+node verify-ui/check-dup-save.mjs
 ```
 
-`check-render` / `check-method-xss` / `check-body-switch` 用 `file://` 打开
+`check-render` / `check-method-xss` / `check-body-switch` / `check-dup-id` 用 `file://` 打开
 `ui/index.html`，自带内存宿主桩，不需要 dev-server。

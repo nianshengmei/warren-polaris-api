@@ -9,7 +9,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const VERSION = '1.2.6';
+const VERSION = '1.2.7';
 let pass = 0;
 function ok(name, fn) { fn(); pass++; console.log('  ok  ' + name); }
 function read(p) { return fs.readFileSync(path.join(root, p), 'utf8'); }
@@ -1814,6 +1814,42 @@ ok('采纳前把「这段内容会做什么」摆出来', () => {
   assert(/warns: CO\.scanBody\(/.test(lp), '预览时要算好警告');
   assert(/这段内容在你的文件里会做什么/.test(lp), '要在界面上显示');
   assert(/aSha/.test(lp) && /在你预览之后被改过/.test(lp), '预览后文件变了要拦下来');
+});
+
+ok('复制粘贴带来的重复 @interface_id：投影唯一、点击提示、写盘前收口', () => {
+  /* 侧栏「当前」是拿 activeTab().savedId 和 r.id 比的，而 r.id 以前直接取
+   * @interface_id。复制一整段会把 `# @interface_id` 一起带过来，两条就同 id：
+   * 侧栏两条一起高亮，点第二条命中第一条的 tab，保存写回错段，历史也混在一起。 */
+  const st = read('ui/http-store.js');
+  assert(/var seenId = Object\.create\(null\)/.test(st), '投影层要按组去重（seenId）');
+  assert(/r\.interfaceId && !seenId\[r\.interfaceId\]/.test(st), '第一次出现的沿用 @interface_id');
+  assert(/c\.path \+ '#' \+ r\.line/.test(st), '重复的要退回「路径#行号」');
+  assert(!/id: r\.interfaceId \|\| \(c\.path \+ '#' \+ r\.line\)/.test(st), '不能再无条件拿 @interface_id 当 id');
+
+  const hf = read('ui/http-file.js');
+  assert(/seenIface\[r\.interfaceId\]/.test(hf), '解析时要认出重复身份');
+  assert(/interfaceIdLine \|\| r\.line/.test(hf), '提示的行号要指向 @interface_id 那一行本身');
+  assert(/保存时会自动给这一行换一个新的/.test(hf), '告警要说清会被自动换掉');
+
+  const ap = read('ui/app.js');
+  assert(/function twinIfaceOf\(/.test(ap), '侧栏点击前要能找出同 id 的另一段');
+  assert(/function warnTwinIface\(/.test(ap), '点击要有提示');
+  assert(/item\.onclick=\(\)=>\{ warnTwinIface\(g,r\)/.test(ap), '点击侧栏条目时必须先提示再打开');
+
+  const fe = read('ui/http-editor.js');
+  assert(/function dedupeIds\(/.test(fe), '编辑器要能调 dedupe');
+  assert(/I\.dedupe\(text\)/.test(fe), '必须真的调 POLARIS_IDENTITY.dedupe');
+  /* 顺序很重要：先收口再写盘，否则写下去的还是重复的 id。
+   * 只在 doSave 自己那段里比 —— 文件前面还有另存为之类的 writeFile 调用。 */
+  const save = fe.slice(fe.indexOf('async function doSave'), fe.indexOf('function scheduleSave'));
+  assert(save.length > 0, '找不到 doSave');
+  assert(save.indexOf('var dd = dedupeIds(content)') > 0, '保存前要校验重复');
+  assert(
+    save.indexOf('var dd = dedupeIds(content)') < save.indexOf("invoke('http/writeFile'"),
+    'dedupe 要在 doSave 写盘之前'
+  );
+  assert(/function adoptDedupedText\(/.test(fe), '换完 id 要把文本同步回编辑区，否则下次保存又写回旧的');
+  assert(/setSelectionRange\(caret, caret\)/.test(fe), '替换后光标要留在原处');
 });
 
 console.log('\n' + pass + ' checks passed');
