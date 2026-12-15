@@ -256,6 +256,70 @@
     return { text: joinLines(rows), replaced: replaced };
   }
 
+  /* ---- 补齐缺失身份 ----
+   * 每段都该有 @interface_id（历史按它归档），文件头还该有 @file_id。
+   * 手写 / 复制粘贴 / 只在 .http 浮层点过 ▶ 的段，都没有这两行。
+   *
+   * 顺序有讲究：file_id 插在文件头，会把它下面所有行号往后推；所以先插它、
+   * 再重新解析拿新行号，然后**从后往前**逐段插 interface_id —— 后面的插入
+   * 不影响前面段的行号，不用每次重解析。
+   *
+   * inserted 明细是给编辑器同步光标用的：afterLine = 插在原文第几行之后
+   * （1 基，0 = 文件最开头），text = 插进去的整段文本（含 eol）。
+   * 全部基于「原文」坐标，不走新文本坐标。 */
+  function ensureIds(text, doc) {
+    var src = String(text == null ? '' : text);
+    var inserted = [];
+    var H = root.POLARIS_HTTP;
+    if (!H || !H.parseHttpFile) return { text: src, inserted: inserted, skipped: 'NO_PARSER' };
+    if (!doc) doc = H.parseHttpFile(src);
+    var cur = src;
+
+    var f = insertFileId(cur);
+    if (f.changed) {
+      var frows = splitLines(f.text);
+      var n = frows.length - splitLines(cur).length;
+      /* f.line 是插入起始行（1 基），所以插在原文第 f.line-1 行之后 */
+      var head = frows.slice(f.line - 1, f.line - 1 + n);
+      inserted.push({
+        afterLine: f.line - 1, rows: n, kind: 'file',
+        text: head.map(function (r) { return r.text + r.eol; }).join('')
+      });
+      cur = f.text;
+      doc = H.parseHttpFile(cur);
+    }
+    var shift = inserted.length ? inserted[0].rows : 0;
+
+    var used = Object.create(null);
+    (doc.requests || []).forEach(function (r) { if (r && r.interfaceId) used[r.interfaceId] = 1; });
+    var rs = (doc.requests || []).slice().sort(function (a, b) {
+      return (b && b.line || 0) - (a && a.line || 0);
+    });
+
+    rs.forEach(function (r) {
+      if (!r || r.interfaceId) return;
+      var id = newId();
+      while (used[id]) id = newId();
+      used[id] = 1;
+      var rowsBefore = splitLines(cur);
+      var from = Math.floor(Number(r.line)) - 1, at = -1;
+      for (var i = Math.min(from, rowsBefore.length - 1); i >= 0; i--) {
+        if (DELIM_RE.test(rowsBefore[i].text)) { at = i; break; }
+      }
+      var out = insertInterfaceId(cur, { line: r.line }, id);
+      if (!out.changed || at < 0) return;
+      var row = splitLines(out.text)[at + 1];
+      if (!row) return;
+      inserted.push({
+        afterLine: at + 1 - shift, rows: 1, kind: 'interface', id: id,
+        text: row.text + row.eol
+      });
+      cur = out.text;
+    });
+
+    return { text: cur, inserted: inserted };
+  }
+
   /* ---- 指纹 ----
    * METHOD + 归一化 URL。只做「不改变语义」的归一：
    *   scheme / host 小写、去掉 http:80 与 https:443 的默认端口、
@@ -310,6 +374,7 @@
     insertInterfaceId: insertInterfaceId,
     retagInterfaceId: retagInterfaceId,
     dedupe: dedupe,
+    ensureIds: ensureIds,
     fingerprint: fingerprint,
     normUrl: normUrl,
     ID_RE: ID_RE,

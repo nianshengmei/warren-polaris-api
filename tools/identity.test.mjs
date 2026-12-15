@@ -214,4 +214,82 @@ ok('改回旧身份：定位不到段 → NO_SEGMENT，原文返回', () => {
   assert.equal(r.text, t);
 });
 
+/* ensureIds 在浏览器里读 window.POLARIS_HTTP，Node 里读 globalThis.POLARIS_HTTP —— 注入同一个解析器 */
+globalThis.POLARIS_HTTP = H;
+
+ok('ensureIds：缺身份的段逐段补齐，file_id 也补，解析读回且幂等', () => {
+  const t = `# 丰屏卡片2
+
+### 清空接口
+POST http://localhost:8080/a
+
+### 刷新
+POST http://localhost:8080/closePopUp
+
+### 白名单
+# @interface_id wb166d49  接口身份，用于关联调用历史
+POST http://localhost:8080/setWhiteUser
+`;
+  const r = I.ensureIds(t);
+  assert.ok(r.inserted.length > 0);
+  assert.equal(r.inserted.filter((x) => x.kind === 'file').length, 1);
+  assert.equal(r.inserted.filter((x) => x.kind === 'interface').length, 2);
+  const p = H.parseHttpFile(r.text);
+  assert.ok(p.fileId, '文件级身份要补上');
+  assert.equal(p.requests.length, 3);
+  assert.equal(p.requests[2].interfaceId, 'wb166d49', '已有身份的段一个字不动');
+  assert.equal(new Set(p.requests.map((x) => x.interfaceId)).size, 3);
+  const again = I.ensureIds(r.text);
+  assert.equal(again.inserted.length, 0, '再跑一次不该又插一遍');
+  assert.equal(again.text, r.text);
+});
+
+ok('ensureIds：inserted 明细按原文坐标可重放出最终文本', () => {
+  const t = `# h
+
+### 甲
+GET https://x/1
+
+### 乙
+GET https://x/2
+`;
+  const r = I.ensureIds(t);
+  const lines = t.split('\n'), starts = [];
+  let p = 0;
+  for (const l of lines) { starts.push(p); p += l.length + 1; }
+  let out = t;
+  r.inserted.slice().sort((a, b) => b.afterLine - a.afterLine).forEach((e) => {
+    const at = e.afterLine === 0 ? 0 : (starts[e.afterLine - 1] + lines[e.afterLine - 1].length + 1);
+    out = out.slice(0, at) + e.text + out.slice(at);
+  });
+  assert.equal(out, r.text, '编辑器靠这份明细同步光标，坐标错了光标就跳');
+});
+
+ok('ensureIds：补完再 dedupe，全文件身份仍唯一', () => {
+  const dup = `### 甲
+# @interface_id same001
+GET https://x/1
+
+### 乙
+# @interface_id same001
+GET https://x/2
+
+### 丙
+GET https://x/3
+`;
+  const r = I.ensureIds(dup);
+  const d = I.dedupe(r.text);
+  const p = H.parseHttpFile(d.text);
+  assert.equal(p.requests.length, 3);
+  assert.equal(new Set(p.requests.map((x) => x.interfaceId)).size, 3);
+  assert.equal(p.requests[0].interfaceId, 'same001', '第一次出现的值留住');
+});
+
+ok('ensureIds：CRLF 文件补完后仍是纯 CRLF', () => {
+  const t = '# h\r\n\r\n### 甲\r\nGET https://x/1\r\n';
+  const r = I.ensureIds(t);
+  assert.ok(!/(^|[^\r])\n/.test(r.text), '不许混进裸 LF');
+  assert.ok(H.parseHttpFile(r.text).requests[0].interfaceId);
+});
+
 console.log('\n' + pass + ' 项通过');
