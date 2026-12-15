@@ -228,6 +228,15 @@
 .pa-root .tabadd-item .tx b{font-size:12.5px;font-weight:600;color:var(--ink)}
 .pa-root .tabadd-item .tx small{font-size:11px;color:var(--dim);line-height:1.4;white-space:normal}
 
+/* 接口标题行：名字 + 小编辑按钮。flex:none，.split 会自动让出这一行的高度 */
+.pa-root .titlebar{display:flex;align-items:center;gap:8px;padding:5px 12px;min-height:36px;flex:none;border-bottom:1px solid var(--line);background:var(--bg-2)}
+.pa-root .tb-cap{flex:none;font-size:10px;letter-spacing:.1em;color:var(--dimmer);border:1px solid var(--line-2);border-radius:var(--r-sm);padding:2px 6px}
+.pa-root .tb-name{font-size:13.5px;font-weight:700;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:56%;cursor:text}
+.pa-root .tb-name:hover{color:var(--brand-hi)}
+.pa-root .tb-edit{flex:none;width:22px;height:22px;display:inline-flex;align-items:center;justify-content:center;border:1px solid transparent;border-radius:var(--r-sm);color:var(--dim);font-size:12px;transition:.14s}
+.pa-root .tb-edit:hover{color:var(--brand-hi);border-color:var(--line-2);background:var(--surface)}
+.pa-root .tb-input{height:26px;min-width:180px;max-width:56%;background:var(--surface);border:1px solid var(--brand);border-radius:var(--r-sm);padding:0 8px;font-size:13px;color:var(--ink);font-weight:700}
+.pa-root .tb-hint{margin-left:auto;font-size:10.5px;color:var(--dimmer);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:38%}
 .pa-root .reqbar{display:flex;gap:8px;padding:10px 12px;border-bottom:1px solid var(--line);align-items:center}
 .pa-root .method-wrap{position:relative;flex:none}
 .pa-root .method-sel{display:flex;align-items:center;gap:7px;padding:0 12px;height:36px;border:1px solid var(--line-2);border-radius:var(--r);background:var(--surface);font-weight:700;font-size:12.5px;letter-spacing:.04em;min-width:104px;justify-content:space-between;transition:.15s}

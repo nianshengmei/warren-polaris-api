@@ -249,7 +249,7 @@ async function refreshDocs(quiet){
     applyDocs(list);
     rebindTabs();
     const sync=syncTabsWithDocs();
-    renderSidebar();
+    renderSidebar(); renderTitleBar();   // 外部改了 ### 标题时，标题栏也要跟着换
     if(sync.reloaded){
       renderTabs();
       if(sync.reloadedIds.indexOf(state.activeTab)>=0){ renderReqEditor(); renderRequestBar(); }
@@ -568,7 +568,7 @@ async function saveToDoc(t,f){
       setTabDocRef(t,f.r.httpSource.file,nr,g.mtime);
       if(nr.name!==t.name){ t.name=nr.name; renderTabs(); }   // tab 标题跟随文件里的 ###，避免两边两套名字
     }
-    renderTabs(); renderSidebar(); renderConflictBar();
+    renderTabs(); renderSidebar(); renderTitleBar(); renderConflictBar();
     setStatus('已写入「'+f.g.name+'」','ok');
     toast('已更新「'+t.name+'」 ✓');
     return true;
@@ -1512,7 +1512,8 @@ function renderTabs(){
     const x=el('button','tx','×'); x.title='关闭'; x.onclick=e=>{e.stopPropagation();closeTab(t);}; tab.appendChild(x);
     tab.onclick=()=>{ state.activeTab=t.id; renderAll(); persist(); followSource(t); };
     tab.oncontextmenu=e=>{ e.preventDefault(); e.stopPropagation(); showTabCtxMenu(e,t); };
-    tab.querySelector('.tn').ondblclick=e=>{ e.stopPropagation(); PD.ask('重命名 tab',{value:t.name},n=>{ if(n!=null){ t.name=n.trim()||t.name; renderTabs(); persist(); } }); };
+    /* 双击 tab 也要走落盘链路：以前只改 t.name，刷新后会被文件里的 ### 覆盖回去 */
+    tab.querySelector('.tn').ondblclick=e=>{ e.stopPropagation(); PD.ask('重命名接口',{value:t.name},n=>{ if(n!=null) renameTabName(t,n); }); };
     bar.appendChild(tab);
   });
   // 新 tab 回到左缘，确保可见（加号 stick 后滚动起点即在窗口最左）；
@@ -1526,6 +1527,52 @@ function renderTabs(){
 function updateTabFade(){
   const bar=$('#tabbar'); if(!bar) return;
   bar.classList.toggle('has-more', bar.scrollLeft+bar.clientWidth < bar.scrollWidth-1);
+}
+
+/* ===================== 接口标题栏 =====================
+ * 名字的常驻入口。点 ✎ / 双击标题进入行内编辑，提交统一走 renameTabName，
+ * 由它决定落盘并同步 tab、侧栏、标题栏，避免各处自己改 t.name 造成两套名字。 */
+function renderTitleBar(){
+  const t=activeTab(); const bar=$('#titlebar'); if(!bar||!t) return;
+  if(bar.classList.contains('editing')) return;   // 正在输入时不要重建，否则光标没了
+  const name=$('#titleName'); if(name) name.textContent=t.name||'未命名请求';
+  const hint=$('#titleHint');
+  if(hint){
+    const f=t.savedId?findSaved(t.savedId):null;
+    hint.textContent=f
+      ? ((DOCS.enabled&&f.r.httpSource)?'来自 '+STORE.baseName(f.r.httpSource.file):'已保存到「'+f.g.name+'」')
+      : '未保存 · 保存后写入 .http';
+  }
+}
+function beginTitleRename(){
+  const t=activeTab(); const bar=$('#titlebar'); const name=$('#titleName');
+  if(!t||!bar||!name||bar.classList.contains('editing')) return;
+  bar.classList.add('editing');
+  const inp=el('input','tb-input'); inp.id='titleInput'; inp.type='text'; inp.value=t.name||'';
+  inp.setAttribute('spellcheck','false');
+  name.replaceWith(inp);
+  let done=false;
+  const finish=commit=>{
+    if(done) return; done=true;
+    const v=inp.value;
+    bar.classList.remove('editing');
+    const span=el('span','tb-name'); span.id='titleName'; span.title='双击修改接口名字';
+    inp.replaceWith(span);
+    renderTitleBar();
+    if(commit&&v.trim()&&v.trim()!==t.name) renameTabName(t,v);
+  };
+  inp.addEventListener('keydown',e=>{
+    if(e.key==='Enter'){ e.preventDefault(); finish(true); }
+    else if(e.key==='Escape'){ e.preventDefault(); finish(false); }
+  });
+  inp.addEventListener('blur',()=>finish(true));
+  inp.focus(); inp.select();
+}
+/* 事件委托：行内编辑会换掉 #titleName 这个节点，绑在栏上才不会丢 */
+function bindTitleBar(){
+  const bar=$('#titlebar'); if(!bar) return;
+  bar.addEventListener('click',e=>{ if(e.target.closest&&e.target.closest('#titleEdit')){ e.stopPropagation(); beginTitleRename(); } });
+  bar.addEventListener('dblclick',e=>{ if(e.target.closest&&e.target.closest('#titleName')){ e.stopPropagation(); beginTitleRename(); } });
 }
 
 /* ===================== 请求栏 ===================== */
@@ -2904,7 +2951,7 @@ async function appendToDoc(t,path,newFileName,name){
   t.name=name; t.dirty=false;
   const g=await patchGroup(target);
   if(g&&g.requests[res.index]) setTabDocRef(t,target,g.requests[res.index],g.mtime);
-  renderTabs(); renderSidebar();
+  renderTabs(); renderSidebar(); renderTitleBar();
   setStatus('已写入「'+(g?g.name:STORE.baseName(target))+'」','ok');
   toast('已保存「'+name+'」 ✓');
 }
@@ -2987,34 +3034,47 @@ function renameGroup(g){
   });
 }
 
-function renameSaved(g,r){
-  PD.ask('重命名请求',{value:r.name},async n=>{
-    if(n==null) return;
-    const name=(n||'').trim(); if(!name||name===r.name) return;
-    if(DOCS.enabled && r.httpSource){
-      /* 改名 = 改这一段里的 ### 标题，仍然只动这一段 */
-      const res=await DOCS.store.writeRequest(r.httpSource.file,{
-        line:r.httpSource.line, method:r.method, title:name, name:name,
-        interfaceId:r.httpSource.interfaceId||null
-      },{ baseMtime:g.mtime });
-      if(!res.ok){
-        if(res.reason==='CONFLICT'){ await refreshDocs(true); setStatus('文件已被别处修改，已重新载入；确认后再改名','warn'); return; }
-        setStatus('改名失败：'+(res.reason||''),'err'); return;
-      }
-      const ng=await patchGroup(g.path);
-      if(ng&&ng.requests[res.segment]){
-        const nr=ng.requests[res.segment];
-        state.tabs.forEach(t=>{ if(t.savedId===r.id){ t.savedId=nr.id; t.name=name; setTabDocRef(t,g.path,nr,ng.mtime); } });
-      }
-      renderSidebar(); renderTabs();
-      setStatus('已重命名为「'+name+'」','ok');
-      return;
+/* 改名的唯一落盘实现：侧栏 ✎、接口标题栏、tab 双击/右键全部汇到这里。
+ * 文件真源下只重写这一段（### 标题跟着变，别的一段不动），成功后 tab、侧栏、
+ * 标题栏一起对齐 —— 任何一处只改 t.name 都会在下一次按 mtime 刷新时被 ### 覆盖回去。 */
+async function applyRenameRequest(g,r,name){
+  name=(name||'').trim(); if(!name||name===r.name) return false;
+  if(DOCS.enabled && r.httpSource){
+    const res=await DOCS.store.writeRequest(r.httpSource.file,{
+      line:r.httpSource.line, method:r.method, title:name, name:name,
+      interfaceId:r.httpSource.interfaceId||null
+    },{ baseMtime:g.mtime });
+    if(!res.ok){
+      if(res.reason==='CONFLICT'){ await refreshDocs(true); setStatus('文件已被别处修改，已重新载入；确认后再改名','warn'); return false; }
+      setStatus('改名失败：'+(res.reason||''),'err'); return false;
     }
-    r.name=name;
-    state.tabs.forEach(t=>{ if(t.savedId===r.id) t.name=name; });   // 同步已打开的 tab 标题
-    persist(); renderSidebar(); renderTabs();
+    const ng=await patchGroup(g.path);
+    if(ng&&ng.requests[res.segment]){
+      const nr=ng.requests[res.segment];
+      state.tabs.forEach(t=>{ if(t.savedId===r.id){ t.savedId=nr.id; t.name=name; setTabDocRef(t,g.path,nr,ng.mtime); } });
+    }
+    persist(); renderSidebar(); renderTabs(); renderTitleBar();
     setStatus('已重命名为「'+name+'」','ok');
-  });
+    return true;
+  }
+  r.name=name;
+  state.tabs.forEach(t=>{ if(t.savedId===r.id) t.name=name; });   // 同步已打开的 tab 标题
+  persist(); renderSidebar(); renderTabs(); renderTitleBar();
+  setStatus('已重命名为「'+name+'」','ok');
+  return true;
+}
+/* tab 侧改名统一入口：有对应的已保存请求就落盘并全量同步；
+ * 未保存的新 tab 没有 .http 段可改，只改 tab 名，等「保存」时用这个名字写入。 */
+async function renameTabName(t,name){
+  name=(name||'').trim(); if(!name||name===t.name) return false;
+  const f=t.savedId?findSaved(t.savedId):null;
+  if(f) return applyRenameRequest(f.g,f.r,name);
+  t.name=name; persist(); renderTabs(); renderTitleBar();
+  setStatus('已重命名为「'+name+'」','ok');
+  return true;
+}
+function renameSaved(g,r){
+  PD.ask('重命名请求',{value:r.name},n=>{ if(n!=null) applyRenameRequest(g,r,n); });
 }
 /* 拖拽移动：把请求 rid 移到分组 toGid；beforeRid 指定插入到哪个请求之前，null = 追加到末尾
  * 文件真源下（S2.5d）同一文件内调序走「整段搬移」：只重排 ### 段的先后，段内字节不动。
@@ -3122,7 +3182,7 @@ function showTabCtxMenu(e,t){
     {label:'关闭右侧',action:()=>{closeRight(t);closeMenu();}},
     {label:'关闭左侧',action:()=>{closeLeft(t);closeMenu();}},
     {sep:true},
-    {label:'✎ 重命名',action:()=>{closeMenu();PD.ask('重命名 tab',{value:t.name},n=>{if(n!=null){t.name=n.trim()||t.name;renderTabs();persist();}});}},
+    {label:'✎ 重命名',action:()=>{closeMenu();PD.ask('重命名接口',{value:t.name},n=>{if(n!=null)renameTabName(t,n);});}},
     {label:'📋 复制 URL',action:()=>{copy(t.url||'','URL 已复制');closeMenu();}},
     {label:'cURL 复制',action:()=>{copy(toCurl(t, resolveVars),'cURL 已复制');closeMenu();}},
   ];
@@ -3294,11 +3354,12 @@ function bindCellTooltip(){
 function applyLayout(){ const split=$('#split'); if(!split)return; split.classList.toggle('h',ui.layout==='h'); const defH=240, defW=520; split.style.setProperty('--reqH',(ui.reqH||defH)+'px'); split.style.setProperty('--reqW',(ui.reqW||defW)+'px'); const lb=$('#layoutBtn'); if(lb) lb.innerHTML = ui.layout==='h'?'⇅ 上下':'⇄ 左右'; }
 
 /* ===================== 总渲染 + 初始化 ===================== */
-function renderAll(){ renderTabs(); renderRequestBar(); renderReqEditor(); renderResponse(); renderSidebar(); renderEnv(); renderConflictBar(); }
+function renderAll(){ renderTabs(); renderTitleBar(); renderRequestBar(); renderReqEditor(); renderResponse(); renderSidebar(); renderEnv(); renderConflictBar(); }
 async function initApi(){
   // 先绑定所有 DOM 事件（DOM 必须已就绪）
   bindMethodMenu();
   bindTopEvents();
+  bindTitleBar();
   bindImportExport();
   bindEvents();
   bindDividerDrag();

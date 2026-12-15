@@ -49,6 +49,15 @@
              不能放在 .tabbar 里 —— tabbar 是 overflow:auto，菜单会被裁掉，
              所以挂成兄弟节点，用 position:fixed 按按钮位置贴上去。 -->
         <div class="tabadd-menu" id="tabAddMenu"></div>
+        <!-- 接口标题：名字的唯一常驻入口。旁边的 ✎（或双击标题）进入行内编辑，
+             提交统一走 app.js 的 renameTabName：写回 .http 里那一段的 ### 标题，
+             再同步 tab、侧栏与这里，避免「双击 tab 只改内存、被文件覆盖回去」。 -->
+        <div class="titlebar" id="titlebar">
+          <span class="tb-cap">接口</span>
+          <span class="tb-name" id="titleName" title="双击修改接口名字"></span>
+          <button class="tb-edit" id="titleEdit" title="修改接口名字（同步到 .http、tab 与侧栏）">✎</button>
+          <span class="tb-hint" id="titleHint"></span>
+        </div>
         <div class="reqbar">
           <div class="method-wrap">
             <button class="method-sel" id="methodSel"><span id="methodLabel">GET</span><span class="car">▼</span></button>
@@ -102,7 +111,8 @@
                 <div class="big">准备就绪</div>
                 输入 URL 点「发送」，或从左侧集合载入一个请求。
                 <div class="tips">
-                  · <b>多 tab</b>：顶部 ＋ 新建，双击标签可重命名<br>
+                  · <b>接口名</b>：最上方标题旁的 ✎（或双击标题/标签）即可改名，同步写入 .http 的 ### 并更新 tab 与侧栏<br>
+                  · <b>多 tab</b>：顶部 ＋ 新建<br>
                   · <b>环境变量</b>：右上角切换环境，URL 里用 <b>{{baseUrl}}</b><br>
                   · <b>导入 cURL</b>：右上角粘贴 curl 命令一键解析<br>
                   · <b>.http 源码</b>：右上角「打开 .http」<b>只弹系统文件对话框</b>，选中确认后才展开浮层（可把文件从资源管理器<b>拖进来</b>），源码可改、自动保存，「保存」可反复点，每个请求左侧 ▶ 一点即发<br>
