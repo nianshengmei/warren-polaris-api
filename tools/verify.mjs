@@ -9,7 +9,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const VERSION = '1.2.7';
+const VERSION = '1.2.8';
 let pass = 0;
 function ok(name, fn) { fn(); pass++; console.log('  ok  ' + name); }
 function read(p) { return fs.readFileSync(path.join(root, p), 'utf8'); }
@@ -1845,7 +1845,9 @@ ok('复制粘贴带来的重复 @interface_id：投影唯一、点击提示、�
 
   const fe = read('ui/http-editor.js');
   assert(/function dedupeIds\(/.test(fe), '编辑器要能调 dedupe');
-  assert(/I\.dedupe\(text\)/.test(fe), '必须真的调 POLARIS_IDENTITY.dedupe');
+  assert(/I\.dedupe\(src\)/.test(fe), '必须真的调 POLARIS_IDENTITY.dedupe');
+  assert(/I\.ensureIds\(text\)/.test(fe), '保存前要给缺身份的段补齐（不只是去重）');
+  assert(/var need = I\.ensureIds \? I\.ensureIds\(text\)/.test(fe), '补齐要先于去重，新 id 才能一起参与收口');
   /* 顺序很重要：先收口再写盘，否则写下去的还是重复的 id。
    * 只在 doSave 自己那段里比 —— 文件前面还有另存为之类的 writeFile 调用。 */
   const save = fe.slice(fe.indexOf('async function doSave'), fe.indexOf('function scheduleSave'));
@@ -1856,7 +1858,16 @@ ok('复制粘贴带来的重复 @interface_id：投影唯一、点击提示、�
     'dedupe 要在 doSave 写盘之前'
   );
   assert(/function adoptDedupedText\(/.test(fe), '换完 id 要把文本同步回编辑区，否则下次保存又写回旧的');
+  assert(/adoptDedupedText\(dd\.text, dd\.replaced, dd\.inserted\)/.test(fe), '插入行也要同步回编辑区');
   assert(/setSelectionRange\(caret, caret\)/.test(fe), '替换后光标要留在原处');
+
+  /* ▶ 运行必须和表单「发送」共用历史链路：只调 runRaw 的话结果出来了却没有身份、没有历史 */
+  assert(/recordFromEditor:/.test(ap), 'app.js 要暴露给 .http 浮层的历史入口');
+  assert(/POLARIS_HISTORY\.createHistory/.test(ap), '入口要真的建 history 实例');
+  assert(/async function recordRun\(/.test(fe), '▶ 运行成功后要落身份与历史');
+  assert(/await recordRun\(req, resp, url\)/.test(fe), 'recordRun 要接在 runRaw 之后');
+  assert(/if \(!\(await doSave\(false\)\)\) return/.test(fe), '记历史前先落盘，行号才与磁盘对齐');
+  assert(/function ensureIds\(/.test(read('ui/http-identity.js')), '补身份要有纯函数实现');
 });
 
 console.log('\n' + pass + ' checks passed');
