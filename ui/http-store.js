@@ -57,22 +57,12 @@
   }
 
   function stripExt(name) {
-    /* .http.mock 一起去，显示成「user」比「user.http」干净：
-     * 侧栏里 MOCK 徽标已经说明它是什么了。 */
-    return String(name || '').replace(/\.(http|rest)(\.mock)?$/i, '');
+    return String(name || '').replace(/\.(http|rest)$/i, '');
   }
 
-  /* 用户输入的名字 → 落盘文件名。kind='mock' 一律补成 .http.mock：
-   * 只写 demo → demo.http.mock；写 demo.mock → demo.http.mock；写 demo.http → demo.http.mock。
-   * .rest.mock 是老文件的写法，认得、但新建不给。 */
-  function fileNameFor(name, kind) {
+  /* 用户输入的名字 → 落盘文件名 */
+  function fileNameFor(name) {
     var safe = sanitizeName(name);
-    if (kind === 'mock') {
-      if (/\.(http|rest)\.mock$/i.test(safe)) return safe;
-      if (/\.mock$/i.test(safe)) return safe.replace(/\.mock$/i, '.http.mock');
-      if (/\.(http|rest)$/i.test(safe)) return safe + '.mock';
-      return safe + '.http.mock';
-    }
     return /\.(http|rest)$/i.test(safe) ? safe : safe + '.http';
   }
 
@@ -321,18 +311,17 @@
 
       /* 只读一个文件，返回与 list() 元素同构的 item。
        * 侧栏用它：映射登记了什么就读什么，**一个目录都不扫**。
-       * .http.mock 按 mock 模式解析：body 是响应体，requests 就是 routes。 */
+       */
       readOne: async function (path) {
         var H = requireFile();
         var rd = await host.read(path);
         var st = await host.stat(path);
         var text = String(rd.content == null ? '' : rd.content);
         var fileName = baseName(path);
-        var isMock = /\.(http|rest)\.mock$/i.test(fileName || path);
         var item = {
           name: stripExt(fileName),
           fileName: fileName,
-          kind: isMock ? 'mock' : 'http',
+          kind: 'http',
           path: path,
           mtime: Math.round((st && st.modified) || 0),
           size: text.length,
@@ -341,18 +330,11 @@
           error: null
         };
         try {
-          var parsed = H.parseHttpFile(text, {
-            fileName: fileName,
-            mode: isMock ? 'mock' : undefined
-          });
+          var parsed = H.parseHttpFile(text, { fileName: fileName });
           item.requests = parsed.requests;
           item.warnings = parsed.warnings;
           item.fileId = parsed.fileId;
           item.fileVars = parsed.fileVars;
-          if (isMock) {
-            item.routes = parsed.routes;
-            item.disabled = parsed.disabled;
-          }
         } catch (e) {
           item.error = String((e && e.message) || e);
         }
@@ -543,27 +525,26 @@
 
       createCollection: async function (name, opts) {
         opts = opts || {};
-        var kind = opts.kind === 'mock' ? 'mock' : 'http';
-        var target = joinPath(dir, fileNameFor(name, kind));
+        var target = joinPath(dir, fileNameFor(name));
         var st = await host.stat(target);
         if (st && st.exists) return { ok: false, reason: 'EXISTS', path: target };
-        /* 给了正文就用正文：新建 mock 要带一段示例路由，不能只有一行标题 */
+        /* 给了正文就用正文 */
         var text = typeof opts.text === 'string' ? opts.text : '# ' + stripExt(baseName(target)) + '\n';
         var w = await store.writeText(target, text, {});
         if (!w.ok) return w;
-        return { ok: true, path: target, name: stripExt(baseName(target)), kind: kind };
+        return { ok: true, path: target, name: stripExt(baseName(target)) };
       },
 
       renameCollection: async function (path, newName) {
         var safe = sanitizeName(newName);
-        var target = joinPath(dirName(path) || dir, /\.(http|rest)(\.mock)?$/i.test(safe) ? safe : safe + '.http');
+        var target = joinPath(dirName(path) || dir, /\.(http|rest)$/i.test(safe) ? safe : safe + '.http');
         if (target === path) return { ok: true, path: path };
         var st = await host.stat(target);
         if (st && st.exists) return { ok: false, reason: 'EXISTS', path: target };
         try {
-          /* 保留原扩展名：.rest 不被改成 .http，.http.mock 也不会丢掉 .mock */
-          var ext = /\.(http|rest)(\.mock)?$/i.exec(path);
-          if (ext) target = target.replace(/\.(http|rest)(\.mock)?$/i, '.' + ext[1] + (ext[2] || ''));
+          /* 保留原扩展名：.rest 不被改成 .http */
+          var ext = /\.(http|rest)$/i.exec(path);
+          if (ext) target = target.replace(/\.(http|rest)$/i, '.' + ext[1]);
           await host.rename(path, target, { overwrite: false });
         } catch (e) {
           return { ok: false, reason: 'RENAME_FAILED', error: String((e && e.message) || e) };
@@ -682,8 +663,6 @@
         id: c.path,
         name: c.name,
         path: c.path,
-        kind: c.kind || 'http',   /* http | mock：侧栏与工具栏据此分流 */
-        disabled: !!c.disabled,      /* mock collection 级 @disabled */
         fileId: c.fileId || null,
         fileVars: c.fileVars || {},
         mtime: c.mtime || 0,
@@ -733,11 +712,6 @@
             headers: (r.headers || []).map(function (h) { return { id: rowId(), on: true, k: h.k, v: h.v }; }).concat([blankRow()]),
             bodyType: bodyTypeMap[r.bodyType] || 'text',
             body: r.body || '',
-            /* mock 路由专有：状态码 / 延迟 / 关闭 / 归一化路径（sidecar 下发时要） */
-            status: r.status,
-            delay: r.delay,
-            disabled: !!r.disabled,
-            routePath: r.path,
             formBody: formBody,
             mpParts: mpParts,
             mpBoundary: mpBoundary,

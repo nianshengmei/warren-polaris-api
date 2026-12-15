@@ -24,15 +24,7 @@ const files = [
   'tools/multipart.test.mjs',
   'tools/sample.test.mjs',
   'tools/cancel.test.mjs',
-  'tools/mock-parse.test.mjs',
-  'tools/mock-routes.test.mjs',
-  'tools/mock-tutorial.test.mjs',
   'tools/json-hl.test.mjs',
-  'tools/lan-identity.test.mjs',
-  'tools/lan-sign.test.mjs',
-  'tools/share-wire.test.mjs',
-  'tools/lan-gate.test.mjs',
-  'tools/lan-collab.test.mjs',
 ];
 
 let failed = 0;

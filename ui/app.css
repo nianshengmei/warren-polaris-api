@@ -64,14 +64,6 @@
 /* 禁发头提示：代理按钮脉动引导开代理 */
 .pa-root .top-act.pulse-hint{animation:relayPulse 1.2s ease-in-out 2;border-color:var(--warn);color:var(--warn)}
 @keyframes relayPulse{0%,100%{transform:scale(1);box-shadow:none}50%{transform:scale(1.06);box-shadow:0 0 0 4px rgba(245,158,11,.22)}}
-/* MOCK 管理页开着时按钮保持「按下」态：不亮的话，用户看不出它还能再点一次收起。
-   面板从任何入口关掉（顶栏、面板右上 ✕、新建流程自动收起）都会清掉这个类。 */
-.pa-root .top-act.is-on{color:var(--mock,#a371f7);border-color:rgba(163,113,247,.62);background:rgba(163,113,247,.16);box-shadow:0 0 0 1px rgba(163,113,247,.2),0 0 16px -6px rgba(163,113,247,.85)}
-.pa-root .top-act.is-on:hover{color:var(--mock,#a371f7);background:rgba(163,113,247,.26);border-color:var(--mock,#a371f7)}
-/* 点「◎ MOCK」当下冒出的一句话：1.5s 自己淡出。
-   pointer-events:none —— 只做提示，不接点击，也不抢焦点，用户正在敲的输入不受影响。 */
-.pa-mock-tip{position:fixed;z-index:120;pointer-events:none;max-width:340px;padding:7px 10px;border-radius:6px;font-size:11px;line-height:1.55;letter-spacing:.01em;color:var(--ink,#d8dae2);background:var(--surface-2,#252830);border:1px solid rgba(163,113,247,.55);box-shadow:0 14px 30px -14px rgba(0,0,0,.85);opacity:0;transform:translateY(-4px);transition:opacity .16s ease,transform .16s ease}
-.pa-mock-tip.show{opacity:1;transform:translateY(0)}
 .pa-root .hint{font-size:10.5px;color:var(--dimmer);letter-spacing:.04em;display:flex;gap:14px}
 .pa-root .hint kbd{font-family:var(--mono);background:var(--surface-2);border:1px solid var(--line);border-radius:4px;padding:1px 6px;color:var(--dim);font-size:10px}
 
@@ -169,11 +161,6 @@
 .pa-root .folder-body{margin-left:13px;padding-left:4px;border-left:1px solid var(--line)}
 /* 外部文件：目录之外、只记绝对路径的那种 */
 .pa-root .outside-tag{flex:none;font-size:9px;color:var(--dimmer);border:1px solid var(--line);border-radius:3px;padding:0 4px}
-/* mock 文件：与 .http 同一处挂载，靠这个徽标和左边条区分 */
-.pa-root .mock-tag{flex:none;font-size:8.5px;font-weight:700;letter-spacing:.4px;color:var(--mock,#a371f7);background:rgba(163,113,247,.14);border-radius:3px;padding:0 4px;margin-right:2px}
-.pa-root .group.mock-group>.group-head{border-left:2px solid var(--mock,#a371f7);padding-left:6px}
-.pa-root .group.mock-group .req-item .mb{color:var(--mock,#a371f7)}
-.pa-root .group.mock-group .req-item .rn{font-family:var(--mono,Consolas,monospace);font-size:11.5px}
 /* 登记了但文件找不到：灰色占位，可重新定位 / 移除登记 */
 .pa-root .miss-item{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:var(--r-sm);color:var(--dimmer);cursor:default}
 .pa-root .miss-item:hover{background:var(--surface)}
@@ -216,7 +203,7 @@
 .pa-root .rtab .tx:hover{color:var(--ink);background:var(--surface-3)}
 .pa-root .tab-add{position:sticky;left:0;z-index:2;flex:none;width:38px;display:inline-flex;align-items:center;justify-content:center;color:var(--dim);font-size:18px;border-right:1px solid var(--line);background:var(--bg-2)}
 .pa-root .tab-add:hover,.pa-root .tab-add.on{color:var(--brand);background:var(--surface)}
-/* 「+」的菜单：新建请求 / 新建 mock。fixed 定位，避免被 .tabbar 的 overflow 裁掉 */
+/* 「+」的菜单：新建请求。fixed 定位，避免被 .tabbar 的 overflow 裁掉 */
 .pa-root .tabadd-menu{position:fixed;z-index:60;display:none;min-width:246px;padding:5px;
   background:var(--surface-2);border:1px solid var(--line-2);border-radius:var(--r);
   box-shadow:0 18px 40px -12px rgba(0,0,0,.7)}

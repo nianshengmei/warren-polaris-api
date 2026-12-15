@@ -4,7 +4,7 @@
  *
  * 背景（1.2.5 安全复审第 1 条）：页面挂在持有 window.dbxPlugin.invoke 的 iframe 里
  * （读写文件 + 发任意 HTTP）。而 multipart 的 filename 来自请求体里的
- * Content-Disposition —— 请求体可以来自局域网投稿、Postman 导入、别人给的 .http。
+ * Content-Disposition —— 请求体可以来自 Postman 导入、别人给的 .http。
  * 以前 `el(tag, cls, html)` 直接写 innerHTML，一个
  *   filename="<img src=x onerror=...>"
  * 就能拿到完整 sidecar 权限。

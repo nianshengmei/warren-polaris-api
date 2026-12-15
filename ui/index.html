@@ -26,8 +26,6 @@
       </div>
       <button class="top-act" id="httpFileBtn" title="只弹系统文件对话框（资源管理器）；选中确认后才展开 .http 浮层">▤ 打开 .http</button>
       <button class="top-act" id="httpHistoryBtn" title="查看本机自动保存的请求结果">◷ 历史结果</button>
-      <button class="top-act" id="mockBtn" title="MOCK 服务：把 .http.mock 变成前端/同事能访问的接口">◎ MOCK</button>
-      <button class="top-act" id="lanBtn" title="局域网共享：把 collection 分享给同事，或接收别人的（纯离线、按 IP 连）">⇋ 共享</button>
       <button class="top-act" id="layoutBtn" title="切换 上下/左右 布局">⇄ 左右</button>
       <div class="hint"><span><kbd>⌘/Ctrl</kbd> <kbd>↵</kbd> 发送</span><span><kbd>⌘/Ctrl</kbd> <kbd>S</kbd> 保存</span></div>
     </header>
@@ -45,7 +43,7 @@
 
       <section class="work">
         <div class="tabbar" id="tabbar"></div>
-        <!-- tabbar 左端「+」的菜单：新建请求 / 新建 mock。
+        <!-- tabbar 左端「+」的菜单：新建请求。
              不能放在 .tabbar 里 —— tabbar 是 overflow:auto，菜单会被裁掉，
              所以挂成兄弟节点，用 position:fixed 按按钮位置贴上去。 -->
         <div class="tabadd-menu" id="tabAddMenu"></div>
@@ -151,22 +149,12 @@
   <script src="./importer.js"></script>
   <script src="./http-identity.js"></script>
   <script src="./http-store.js"></script>
-  <script src="./lan-identity.js"></script>
-  <script src="./lan-sign.js"></script>
-  <script src="./lan-collab.js"></script>
   <script src="./http-history.js"></script>
   <script src="./workspace-map.js"></script>
-  <script src="./mock-routes.js"></script>
-  <script src="./mock-tutorial.js"></script>
   <script src="./dbx-bridge.js"></script>
-  <!-- lan-page 必须在 app.js 之前：app.js 里 initApi() 在 `await DBX.ready` 之后的
-       微任务里就检查 window.POLARIS_LANPAGE 并绑顶栏按钮；放在它后面会「差一个微任务」，
-       表现为按钮点不动、面板永远打不开（查了半小时）。 -->
-  <script src="./lan-page.js"></script>
   <script src="./app.js"></script>
   <script src="./http-workspace.js"></script>
   <script src="./sample-http.js"></script>
   <script src="./http-editor.js"></script>
-  <script src="./mock-panel.js"></script>
 </body>
 </html>

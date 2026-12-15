@@ -43,24 +43,18 @@ npm run check:render
 | `check-render.mjs` | `el()` / `toast()` 对任何外部文本都只当文本；multipart 的 `filename="<img onerror=…>"` 进不了 DOM |
 | `check-method-xss.mjs` | 方法名从 `curl -X` / Postman 导入进来时被净化，渲染处也转义 |
 | `check-body-switch.mjs` | Body 区在「文本 / 文件(JSON)」之间切换不吃掉请求体；旧版本留下的坏状态能被自愈 |
-| `check-unlock.mjs` | 身份创建 → 刷新回锁 → 解锁流程（`sandbox` iframe 里没有 `window.prompt`） |
-| `check-lan.mjs` | 身份落盘不含明文口令、分享真的在监听、token 门禁真的挡人、**接收链路（ping → receive，指纹匹配/不匹配）** |
-| `check-collab.mjs` | 异步投稿全链路：提交 → 预览 → 采纳 → 强制下发 |
 | `check-dup-id.mjs` | 复制粘贴出来的重复 `@interface_id`：侧栏只亮一条、条目带 `!` 记号、点开时说清跟哪一段撞了；反向验证「id 撞了会亮两条」 |
 | `check-dup-save.mjs` | 真文件保存一次：后出现的那段换新 id、第一个保持原值、其它字节一行不改；连存两次文件不再变 |
 | `check-ensure-ids.mjs` | 保存时给缺身份的段补齐（原有行不动、光标不跳、幂等）；点 ▶ 运行后文件出现身份行且历史 jsonl 逐次追加 |
 | `check-editor-split.mjs` | 拖 .http 下把手：请求区变高、响应区跟着变矮（不遮挡），两者之和不变；拉到底留最小可视高度、双击复位、收起后拖分隔条再展开仍贴着上沿；反向验证「只吃 bottom 会盖住响应区」 |
 | `check-rename.mjs` | 顶部标题栏 ✎ 改名：`.http` 的 `###`、tab、侧栏、标题栏四处同步，别的段一行不动；双击 tab / 侧栏 ✎ 走同一条链路；Esc、空名、同名不落盘；未保存的新 tab 不动文件 |
 
-`check-unlock` / `check-lan` / `check-collab` / `check-dup-save` / `check-ensure-ids` / `check-editor-split` / `check-rename` 需要先起 dev-server（它把 `invoke`
+`check-dup-save` / `check-ensure-ids` / `check-editor-split` / `check-rename` 需要先起 dev-server（它把 `invoke`
 落到真实文件系统与真实网络）：
 
 ```bash
 cd ..
 PORT=8899 node dev/dev-server.mjs      # 另开一个终端
-node verify-ui/check-unlock.mjs
-node verify-ui/check-lan.mjs
-node verify-ui/check-collab.mjs
 node verify-ui/check-dup-save.mjs
 node verify-ui/check-editor-split.mjs
 node verify-ui/check-ensure-ids.mjs

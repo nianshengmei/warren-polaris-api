@@ -1,4 +1,5 @@
 /* mock-host.js — 只给「浏览器里手动点」用的假宿主。
+ * 这里的 "mock" 指模拟 DBX 宿主，与 base 分支已移除的本地 mock 服务无关。
  *
  * 真实插件里 window.dbxPlugin 由 DBX 注入；这里用同一套接口在浏览器里补出来：
  *   invoke  -> POST /__dev/invoke（dev-server.mjs 落到真实磁盘 / 真发请求）

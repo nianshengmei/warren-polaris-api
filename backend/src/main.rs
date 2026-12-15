@@ -26,28 +26,6 @@
 //   ws/send                往连接里发一条消息
 //   ws/close               断开连接
 //   ws/list                列出还活着的连接（UI 重载后清点用）
-//   mock/start             起 mock（与分享共用一个监听；127.0.0.1:8787 起，占用则顺延）
-//   mock/stop              只关 mock 开关，端口由分享和 mock 共用
-//   mock/reload            换路由表（文件保存后热重载，不重启服务）
-//   mock/status            服务状态 + 增量访问日志
-//   mock/clearLog          清空访问日志
-//
-// 局域网分享（1.2.0）：
-//   share/start            起监听（哑管道，零密码学；见 share.rs 文件头）
-//   share/stop             只关分享开关，端口由分享和 mock 共用
-//   share/status           服务状态 + inbox 积压数
-//   share/inbox            UI 拉待处理写请求（有分享时每 ~800ms 一次）
-//   share/resolve          UI 处理完一条：写结果 + 删 inbox 文件
-//
-// 共用监听（1.2.1）：
-//   一个 TcpListener 同时服务 mock 和分享，路径以 /_wpa 开头的交给 share，其余给 mock。
-//   共用端口不等于共用开关：mock 没启动时端口照样在听，但那是因为分享在用，
-//   回的是 404 {"mock":"off"}，不是「路径没匹配」。见 gateway.rs。
-
-mod gateway;
-mod mock;
-mod share;
-mod wire;
 
 use std::collections::HashMap;
 use std::fs;
@@ -104,26 +82,6 @@ impl PluginHandler for PolarisApi {
             "ws/send" => handle_ws_send(params),
             "ws/close" => handle_ws_close(params),
             "ws/list" => handle_ws_list(),
-            "mock/start" => handle_mock_start(params),
-            "mock/stop" => Ok(mock::stop()),
-            "mock/reload" => Ok(mock::reload(
-                params.get("routes").cloned().unwrap_or(Value::Array(vec![])),
-            )),
-            "mock/status" => {
-                let since = params.get("since").and_then(Value::as_u64).unwrap_or(0);
-                Ok(mock::status(since))
-            }
-            "mock/clearLog" => Ok(mock::clear_log()),
-            "share/start" => handle_share_start(params),
-            "share/stop" => Ok(share::stop()),
-            "share/status" => Ok(share::status()),
-            "share/inbox" => Ok(share::list_inbox()),
-            "share/resolve" => {
-                let id = param_str(&params, "id").unwrap_or("");
-                let sid = param_str(&params, "shareId").unwrap_or("");
-                let result = params.get("result").cloned().unwrap_or_else(|| json!({}));
-                Ok(share::resolve(id, sid, result))
-            }
             _ => Err(PluginError::method_not_found(method)),
         }
     }
@@ -561,8 +519,7 @@ fn handle_pick_file(params: Value) -> Result<Value, PluginError> {
         "选择 .http 文件"
     });
     let name = param_str(&params, "name").unwrap_or("");
-    /* mock 文件是 .http.mock：Windows 的过滤器按 *.mock 通配，所以这里给 mock 而不是 http.mock */
-    let exts = param_str(&params, "ext").unwrap_or("http,rest,mock");
+    let exts = param_str(&params, "ext").unwrap_or("http,rest");
 
     let picked = native_dialog(mode, title, name, exts).map_err(|e| PluginError::new(-32000, e))?;
     match picked {
@@ -994,33 +951,6 @@ fn handle_reveal_dir(params: Value) -> Result<Value, PluginError> {
         Ok(_) => Ok(json!({ "ok": true, "dir": target })),
         Err(e) => Err(io_err("打开文件管理器失败", e)),
     }
-}
-
-/* ===================== mock 服务 =====================
- * 路由表由 UI 解析 .http.mock 后下发（UI 才有那套解析器），这里只做「查表 + 回包」。
- * 两套语法解析器必然漂移，所以 Rust 侧一行 .http 语法都不认——这条边界别破。
- */
-
-fn handle_mock_start(params: Value) -> Result<Value, PluginError> {
-    let host = param_str(&params, "host").unwrap_or("127.0.0.1");
-    let port = params.get("port").and_then(Value::as_u64).unwrap_or(8787) as u16;
-    let routes = params.get("routes").cloned().unwrap_or(Value::Array(vec![]));
-    mock::start(host, port, routes).map_err(|e| PluginError::new(-32000, format!("启动 mock 服务失败：{e}")))
-}
-
-/// 分享服务默认绑回环，端口跟 mock 一样是 8787——两者共用一个监听。
-/// 要让同网段的人连进来，UI 的地址下拉显式传 0.0.0.0。端口被占就往后顺延，
-/// 实际端口会回到返回值里，UI 必须用它。
-fn handle_share_start(params: Value) -> Result<Value, PluginError> {
-    /* 兜底只听回环：分享是「我这台机器上的文件」被同网段访问，默认不该
-       一开就摊到 0.0.0.0。要局域网访问由 UI 的地址下拉显式传 0.0.0.0 ——
-       RPC 层的缺省值只保证「最不意外的那个」。 */
-    let host = param_str(&params, "host").unwrap_or("127.0.0.1");
-    let port = params.get("port").and_then(Value::as_u64).unwrap_or(8787) as u16;
-    let root = param_str(&params, "root").unwrap_or("");
-    let fallback = params.get("fallback").and_then(Value::as_bool).unwrap_or(true);
-    share::start(host, port, root, fallback)
-        .map_err(|e| PluginError::new(-32000, format!("启动分享服务失败：{e}")))
 }
 
 /* ===================== HTTP 请求（原有逻辑） ===================== */

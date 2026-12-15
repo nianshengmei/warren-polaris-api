@@ -11,8 +11,7 @@
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   /* el 的第三个参数是**文本**，不是 HTML：一律走 textContent。
      这个页面挂在持有 window.dbxPlugin.invoke 的 iframe 里（读写文件、发任意 HTTP），
-     而文本来源很多是别人给的（Postman 导入的 multipart filename、局域网投稿、
-     响应正文）。以前这里是 innerHTML，一个 filename="<img onerror=...>" 就能拿到完整
+     而文本来源很多是别人给的（Postman 导入的 multipart filename、响应正文）。以前这里是 innerHTML，一个 filename="<img onerror=...>" 就能拿到完整
      sidecar 权限。需要真标记（内联 SVG、<br>、高亮后的 JSON）时用 elH，并确保拼进去的
      东西自己已经 esc 过。 */
   const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = String(text); return n; };
@@ -65,7 +64,7 @@
   function setIdleMsg(s) { idleMsg = s; }
 
   /* toast 只收**纯文本**：调用方里有不少把文件名、错误信息、URL 拼进来的地方，
-     那些都可能来自别人（导入的文件、局域网投稿、服务端返回）。要粗体/图标就直接用
+     那些都可能来自别人（导入的文件、服务端返回）。要粗体/图标就直接用
      ✓ ⚠ 这些字符，不要拼 HTML。 */
   function toast(text) {
     const t = $('#toast'); if (!t) return;

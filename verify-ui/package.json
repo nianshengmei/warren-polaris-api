@@ -4,9 +4,6 @@
   "description": "Real-browser acceptance scripts. Not run in CI; they need a local Chrome.",
   "scripts": {
     "check:render": "node check-render.mjs",
-    "check:unlock": "node check-unlock.mjs",
-    "check:lan": "node check-lan.mjs",
-    "check:collab": "node check-collab.mjs",
     "check:body": "node check-body-switch.mjs",
     "check:method": "node check-method-xss.mjs",
     "check:rename": "node check-rename.mjs"
