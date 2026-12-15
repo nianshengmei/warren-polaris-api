@@ -2238,40 +2238,70 @@
     E.save._ft = setTimeout(function () { E.save.classList.remove('flash'); }, 320);
   }
 
-  /* ============ 重复 @interface_id：写盘前收口 ============
-   * 复制粘贴一整段会把 `# @interface_id` 一起带过来，两段就成了同一个身份。
-   * 投影层已经保证侧栏里的 id 唯一（ui/http-store.js 的 seenId），这里负责把**文件**修好：
-   * 保留第一次出现的值，后面重复的那一行换一个新的 8 位 base36，然后照常写盘。
-   * 只动 id 值那一处，别的行一个字节都不改（dedupe 是在原行上做替换，不重序列化）。 */
+  /* ============ 身份行：写盘前补齐 + 收口 ============
+   * 复制粘贴一整段会把 `# @interface_id` 一起带过来，两段就成了同一个身份；
+   * 手写 / 只在浮层点过 ▶ 的段则压根没有身份行，历史也就无从归档。
+   * 投影层已保证侧栏里的 id 唯一（ui/http-store.js 的 seenId），这里负责把**文件**修好：
+   *   1. ensureIds：给缺身份的段（和文件头）插一行，明细留给光标同步；
+   *   2. dedupe：保留第一次出现的值，后面重复的那一行换一个新的 8 位 base36。
+   * 去重是原行替换，不重序列化；补齐是整行插入，两种编辑都要同步回编辑区，
+   * 否则下一次保存又把旧内容写回去。 */
   function dedupeIds(text) {
     var I = window.POLARIS_IDENTITY;
-    if (!I || !I.dedupe || !text) return { text: text, replaced: [] };
+    if (!I || !text) return { text: text, replaced: [], inserted: [] };
     try {
-      var r = I.dedupe(text);
+      var need = I.ensureIds ? I.ensureIds(text) : { text: text, inserted: [] };
+      var src = typeof need.text === 'string' ? need.text : text;
+      var inserted = need.inserted || [];
+      var r = I.dedupe(src);
       return {
-        text: r && typeof r.text === 'string' ? r.text : text,
-        replaced: (r && r.replaced) || []
+        text: r && typeof r.text === 'string' ? r.text : src,
+        replaced: (r && r.replaced) || [],
+        inserted: inserted
       };
     } catch (e) {
-      return { text: text, replaced: [] };      /* 校验出岔子不能挡住保存 */
+      return { text: text, replaced: [], inserted: [] };      /* 校验出岔子不能挡住保存 */
     }
   }
 
-  /* 把换过 id 的文本放回编辑区，并让光标停在原处（替换点之前的长度差累加）。
-   * 不回写的话下一次保存又会把旧 id 写回去；折叠状态下 rebuild 会重算投影，
-   * 所以顺序是「改 S.text → rebuild → 恢复光标」。 */
-  function adoptDedupedText(text, replaced) {
+  /* 按 inserted 明细把插入的行重放到原文上 —— adopt 里算替换坐标要用这份中间文本 */
+  function applyInserted(old, inserted) {
+    var lines = old.split('\n'), starts = [], p = 0, i;
+    for (i = 0; i < lines.length; i++) { starts[i] = p; p += lines[i].length + 1; }
+    var out = old;
+    (inserted || []).slice().sort(function (a, b) { return b.afterLine - a.afterLine; })
+      .forEach(function (ins) {
+        var at = ins.afterLine === 0 ? 0 : (starts[ins.afterLine - 1] + lines[ins.afterLine - 1].length + 1);
+        out = out.slice(0, at) + ins.text + out.slice(at);
+      });
+    return out;
+  }
+
+  /* 把补过/换过 id 的文本放回编辑区，并让光标停在原处。
+   * 插入行与行内替换的坐标基准不同：inserted 基于原文，replaced 基于补缺后的中间文本，
+   * 所以分两步把 caret 推过去。折叠状态下 rebuild 会重算投影，
+   * 顺序仍是「改 S.text → rebuild → 恢复光标」。 */
+  function adoptDedupedText(text, replaced, inserted) {
     var caret = (ta && !hasFolds()) ? ta.selectionStart : null;
-    if (caret != null && replaced && replaced.length) {
-      var lines = S.text.split('\n');
-      var starts = [], p = 0, i;
+    var old = S.text;
+    if (caret != null) {
+      var lines = old.split('\n'), starts = [], p = 0, i;
       for (i = 0; i < lines.length; i++) { starts[i] = p; p += lines[i].length + 1; }
-      replaced.forEach(function (ed) {
-        var row = lines[ed.line - 1];
+      /* 1. 整行插入：从后往前，前面的插入不受后面影响 */
+      (inserted || []).slice().sort(function (a, b) { return b.afterLine - a.afterLine; })
+        .forEach(function (ins) {
+          var at = ins.afterLine === 0 ? 0 : (starts[ins.afterLine - 1] + lines[ins.afterLine - 1].length + 1);
+          if (caret >= at) caret += ins.text.length;
+        });
+      /* 2. 行内替换：坐标在补缺后的文本里 */
+      var mid = applyInserted(old, inserted), ml = mid.split('\n'), ms = [], q = 0;
+      for (i = 0; i < ml.length; i++) { ms[i] = q; q += ml[i].length + 1; }
+      (replaced || []).forEach(function (ed) {
+        var row = ml[ed.line - 1];
         if (row == null) return;
         var col = row.indexOf(ed.from);
         if (col < 0) return;
-        if (starts[ed.line - 1] + col < caret) caret += (ed.to.length - ed.from.length);
+        if (ms[ed.line - 1] + col < caret) caret += (ed.to.length - ed.from.length);
       });
     }
     S.text = text;
@@ -2298,16 +2328,27 @@
       return false;
     }
     var content = docText();
-    /* 复制段落后 @interface_id 会重样：写盘前统一收口，只保留第一次出现的值。
-     * 这一步在「自动保存」路径上也生效 —— 粘贴完 900ms 后自己就修好了。 */
+    /* 身份行写盘前统一收口：缺的补上、重的换新。自动保存路径同样生效 ——
+     * 粘贴完 / 在浮层点完 ▶ 后约 900ms 自己就齐了，不用手动点保存。 */
     var dd = dedupeIds(content);
-    if (dd.replaced.length) {
+    var idNote = '';
+    if (dd.replaced.length || dd.inserted.length) {
       content = dd.text;
-      adoptDedupedText(dd.text, dd.replaced);
-      var what = dd.replaced.map(function (x) { return '第 ' + x.line + ' 行 ' + x.from + '→' + x.to; }).join('，');
-      setStatus('已自动换掉重复的 @interface_id：' + what, 'ok');
-      toast('已换掉 ' + dd.replaced.length + ' 个重复的 @interface_id');
+      adoptDedupedText(dd.text, dd.replaced, dd.inserted);
+      var msgs = [];
+      if (dd.inserted.length) {
+        var nIface = dd.inserted.filter(function (x) { return x.kind === 'interface'; }).length;
+        msgs.push('已给 ' + nIface + ' 个请求补上 @interface_id');
+      }
+      if (dd.replaced.length) {
+        msgs.push('已自动换掉重复的 @interface_id：' +
+          dd.replaced.map(function (x) { return '第 ' + x.line + ' 行 ' + x.from + '→' + x.to; }).join('，'));
+      }
+      /* 落成 idNote，等写盘成功再提示：afterSave 会写「已保存第 N 次」，放这儿会被盖掉 */
+      idNote = msgs.join('；');
     }
+    /* 没有任何变化就别再写一次盘（▶ 运行后常走这条路）；手动保存仍照常给反馈 */
+    if (!manual && !S.dirty && !dd.replaced.length && !dd.inserted.length && content === S.loadedText) return true;
     if (await diskChanged()) {
       if (manual) toast('磁盘上的文件已被外部修改：用底部「覆盖 / 载入」决定保留哪一份');
       return false;
@@ -2320,6 +2361,7 @@
       S.loadedText = content;
       await markDiskVersion();           /* 自己写完，基线跟着抬到新版本 */
       afterSave(manual);
+      if (idNote) { setStatus(idNote, 'ok'); toast(idNote); }
       renderConflictHint();
       if (manual) toast('已保存到 ' + (S.name || fileNameOf(S.path)) + ' ✓（第 ' + S.saveCount + ' 次）');
       savePrefs();
@@ -2767,7 +2809,34 @@
     }
     S.gutterSig = '';
     renderGutter();
+    await recordRun(req, resp, url);
     return resp;
+  }
+
+  /* ▶ 运行成功后补上身份与历史。
+   * 表单「发送」走 recordHistory → POLARIS_HISTORY.record，第一次发送就往文件写身份行；
+   * 浮层 ▶ 以前只调 runRaw，结果出来了却不落身份、不记历史。
+   * 顺序：先落盘（doSave 里的收口会补齐身份行，行号也与磁盘对齐），再追加 jsonl。 */
+  async function recordRun(req, resp, url) {
+    var B = window.POLARIS_DOCS;
+    if (!B || !B.recordFromEditor || !S.path || !resp || resp.error) return;
+    if (!(await doSave(false))) return;      /* 行号对齐磁盘，冲突时宁可不记历史 */
+    /* 保存可能插过身份行：拿一份新的解析结果，别用旧行号去定位段 */
+    var method = String(req.method || 'GET').toUpperCase();
+    var fresh = (reparse().requests || []).filter(function (r) {
+      return r.url === req.url && String(r.method || '').toUpperCase() === method;
+    })[0] || req;
+    try {
+      await B.recordFromEditor({
+        path: S.path, line: fresh.line, method: method, url: url,
+        name: reqName(fresh), interfaceId: fresh.interfaceId || null,
+        response: {
+          status: resp.status, ok: resp.ok, timeMs: resp.timeMs, size: resp.size,
+          contentType: resp.contentType || '', isBinary: !!resp.isBinary
+        },
+        bodyBase64: (resp.isBinary && resp.isBase64) ? (resp.text || '') : ''
+      });
+    } catch (e) { /* 记历史失败不影响这次请求结果 */ }
   }
 
   async function runOne(ri) {

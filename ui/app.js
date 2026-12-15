@@ -3546,6 +3546,35 @@ window.POLARIS_DOCS = {
   openInForm: function(path,info){ return openInFormForDoc(path,info); },
   /* S2.3：表单右上角「</>」→ 在源码里定位这一段 */
   openInSource: function(){ return openSourceForTab(); },
+  /* .http 浮层 ▶ 运行：与表单「发送」共用同一条历史链路。
+   * 以前 ▶ 只调 runRaw，出了结果却不落身份也不记历史，同一文件里两种发送方式行为不一致。
+   * 编辑器调这里之前会先落盘收口（身份行已补齐、行号与磁盘对齐），
+   * 所以通常 changed:false —— 只追加 jsonl，不再改文本。 */
+  recordFromEditor: async function(info){
+    info=info||{};
+    if(!DOCS.enabled||!DOCS.store||!window.POLARIS_HISTORY) return {ok:false,reason:'NOT_READY'};
+    if(!info.path) return {ok:false,reason:'NOT_FILE'};
+    try{
+      if(!DOCS.history) DOCS.history=window.POLARIS_HISTORY.createHistory({store:DOCS.store,dir:DOCS.dir,maxBodyBytes:5*1024*1024});
+      var r=await DOCS.history.record({
+        path:info.path,
+        req:{line:info.line,method:info.method,url:info.url,name:info.name,interfaceId:info.interfaceId||null},
+        response:info.response||{}, bodyBase64:info.bodyBase64||'', url:info.url
+      });
+      /* 万一身份是这一步才写进磁盘：tab 的基线要跟着抬，否则接着保存会撞
+       * 「文件已被别处修改」，而那个"别处"就是这次插身份的自己。 */
+      if(r&&r.ok&&r.changed){
+        if(r.mtime) state.tabs.forEach(x=>{ if(x.docRef&&x.docRef.file===info.path) x.baseMtime=r.mtime; });
+        patchGroup(info.path).then(g=>{ if(g) renderSidebar(); }).catch(()=>{});
+        /* 与表单链路一致：编辑器若正开着这个文件，按 mtime 重读，不打断输入 */
+        const ed=window.POLARIS_EDITOR;
+        if(ed&&ed.ensureFresh&&ed.state&&ed.state.path===info.path){
+          try{ ed.ensureFresh(info.path); }catch(e){}
+        }
+      }
+      return r;
+    }catch(e){ return {ok:false,reason:(e&&e.message)||String(e)}; }
+  },
   /* mock：管理页与浮层要读「当前挂载了哪些文件」和发 sidecar 命令 */
   files: function(){ return DOCS.files || []; },
   invoke: function(method, params){
