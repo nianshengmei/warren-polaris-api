@@ -3068,6 +3068,98 @@ function bindImportExport(){
   };
 }
 
+/* ===================== 导出调用历史（最近 10 次） =====================
+ * 完整请求 + 响应来自 _results/*.json（http/saveResult 每次发送后落的快照），
+ * 不是 _history/*.jsonl —— 那里只有摘要和 resultPath 指针。
+ * 取数 / 多选 / 选地址都在这一节，格式化规则全在 ui/http-export.js。
+ * 保存位置**强制**由 http/pickFile(mode:save) 选，取消就不写文件。
+ */
+async function openExportModal(){
+  const E=window.POLARIS_EXPORT;
+  const bg=$('#modalBg');
+  if(!E||!bg||!DBX||!DBX.invoke){ setStatus('当前环境不能导出调用历史','err'); return; }
+  const m=el('div','modal wide export-modal');
+  m.innerHTML='<h3>导出调用历史</h3><div class="sub">最近 10 次调用，默认全选；可勾选其中任意几条。导出时弹系统对话框选保存位置，文件名 history_{时间}.txt，含完整请求与响应。</div>';
+  const list=el('div','exp-list'); m.appendChild(list);
+  const acts=el('div','acts');
+  const all=el('button','exp-mini','全选'); const none=el('button','exp-mini','清空');
+  const count=el('span','exp-count'); const sp=el('div'); sp.style.flex='1';
+  const cancel=el('button','btn ghost','取消'); const go=el('button','btn primary','导出');
+  acts.append(all,none,count,sp,cancel,go); m.appendChild(acts);
+  bg.innerHTML=''; bg.appendChild(m); bg.classList.add('open');
+  function close(){ bg.classList.remove('open'); bg.innerHTML=''; }
+  cancel.onclick=close;
+  bg.onclick=e=>{ if(e.target===bg)close(); };
+  m.addEventListener('keydown',e=>{ if(e.key==='Escape')close(); });
+  all.disabled=none.disabled=go.disabled=true;
+  count.textContent='读取中…';
+
+  let recent=[];
+  try{
+    const W=window.POLARIS_HTTP_WS;
+    const r=await DBX.invoke('http/listResults',{resultsDir:(W&&W.state&&W.state.resultsDir)||undefined});
+    recent=E.pickRecent((r&&r.items)||[],10);
+  }catch(e){
+    list.innerHTML='<div class="exp-empty">读取调用结果失败：'+esc(String((e&&e.message)||e))+'</div>';
+    count.textContent=''; return;
+  }
+  if(!recent.length){
+    list.innerHTML='<div class="exp-empty">还没有自动保存的调用结果。<br>发一次请求后，这里就会列出最近 10 次调用。</div>';
+    count.textContent=''; return;
+  }
+  const boxes=[];
+  all.disabled=none.disabled=false;   /* 读取完成，两个批量按钮交还给 sync 管 */
+  const sync=()=>{ const n=boxes.filter(b=>b.cb.checked).length; count.textContent='已选 '+n+' / '+boxes.length+' 条'; go.disabled=!n; };
+  recent.forEach(it=>{
+    const row=el('label','exp-row');
+    const cb=el('input'); cb.type='checkbox'; cb.checked=true;
+    const at=el('span','exp-at',E.shortTime(it.savedAt));
+    const me=el('span','exp-method',String(it.method||'GET').toUpperCase());
+    const st=el('span','exp-st',String(Number(it.status)||'—'));
+    const st0=Number(it.status)||0;
+    st.style.color=st0>=500?'var(--s5)':st0>=400?'var(--s4)':st0>=300?'var(--s3)':'var(--s2)';
+    const url=el('span','exp-url',String(it.url||''));
+    row.append(cb,at,me,st,url);
+    row.title=`${E.fullTime(it.savedAt)}\n${String(it.name||'')}\n${String(it.url||'')}\n${String(it.path||'')}`;
+    cb.onchange=()=>{ row.classList.toggle('off',!cb.checked); sync(); };
+    boxes.push({it:it,cb:cb});
+    list.appendChild(row);
+  });
+  all.onclick=()=>{ boxes.forEach(b=>{ b.cb.checked=true; b.cb.parentElement.classList.remove('off'); }); sync(); };
+  none.onclick=()=>{ boxes.forEach(b=>{ b.cb.checked=false; b.cb.parentElement.classList.add('off'); }); sync(); };
+  go.onclick=()=>doExportHistory(boxes.filter(b=>b.cb.checked).map(b=>b.it),close,go,count);
+  sync();
+}
+
+async function doExportHistory(items,close,go,count){
+  const E=window.POLARIS_EXPORT;
+  if(!items.length){ setStatus('没有勾选任何记录','warn'); return; }
+  const restore=(msg)=>{ if(go)go.disabled=false; if(count)count.textContent=msg; };
+  go.disabled=true; count.textContent='读取完整快照…';
+  const picked=[]; let failed=0;
+  for(const it of items){
+    try{
+      const r=await DBX.invoke('http/getResult',{path:it.path});
+      const n=E.normalizeEntry(r,it);
+      if(n) picked.push(n); else failed++;
+    }catch(e){ failed++; }
+  }
+  if(!picked.length){ restore(''); setStatus('勾选的记录都读不到完整快照（可能已被回收）','err'); return; }
+  const text=E.formatHistoryTxt(picked);
+  const name=E.exportFileName();
+  /* 强制选地址：没有对话框结果就一个字节都不写 */
+  let p;
+  try{ p=await DBX.invoke('http/pickFile',{mode:'save',title:'导出调用历史（.txt）',name:name,ext:'txt'},{timeoutMs:600000}); }
+  catch(e){ restore(''); setStatus('选择保存位置失败：'+String((e&&e.message)||e),'err'); return; }
+  if(!p||p.cancelled||!p.path){ restore(''); setStatus('已取消导出（未选保存位置）','warn'); return; }
+  count.textContent='写入中…';
+  try{
+    await DBX.invoke('http/writeFile',{path:p.path,content:text});
+    setStatus('已导出 '+picked.length+' 条到 '+p.path+(failed?'（'+failed+' 条快照已回收，跳过）':''),'ok');
+    close();
+  }catch(e){ restore(''); setStatus('写入失败：'+String((e&&e.message)||e),'err'); }
+}
+
 /* ===================== 响应工具按钮 ===================== */
 function downloadResp(){ const t=activeTab(); const r=t.response; if(!r||r.error)return; const d=getDrilled(t); let name='response'; try{ const u=new URL(r.url); name=(u.pathname.split('/').pop()||'response'); }catch(e){} let blobUrl,revoke=false; if(r.isBinary&&r.blobUrl&&!t.respPath){ blobUrl=r.blobUrl; } else { const text=d.hasJSON?JSON.stringify(d.data,null,2):r.text; if(!/\./.test(name)) name+= d.hasJSON?'.json':/html/.test(r.contentType)?'.html':'.txt'; blobUrl=URL.createObjectURL(new Blob([text],{type:r.contentType||'text/plain'})); revoke=true; } const a=el('a'); a.href=blobUrl; a.download=name; a.click(); if(revoke)setTimeout(()=>URL.revokeObjectURL(blobUrl),1000); setStatus('已下载 '+name,'ok'); }
 
@@ -3078,6 +3170,7 @@ function bindEvents(){
   const srcb=$('#srcBtn'); if(srcb) srcb.onclick=()=>openSourceForTab();
   const cb=$('#curlBtn'); if(cb) cb.onclick=()=>copy(toCurl(activeTab(), resolveVars),'cURL 已复制');
   const ci=$('#curlImportBtn'); if(ci) ci.onclick=toggleImportMenu;
+  const eh=$('#exportHistoryBtn'); if(eh) eh.onclick=()=>openExportModal();
   const cr=$('#copyResBtn'); if(cr) cr.onclick=()=>{ const t=activeTab(); const d=getDrilled(t); if(!t.response||t.response.error)return; copy(d.hasJSON?JSON.stringify(d.data,null,2):(t.response.text||''),'已复制'); };
   const dl=$('#dlBtn'); if(dl) dl.onclick=downloadResp;
   const wr=$('#wrapBtn'); if(wr) wr.onclick=()=>{ const on=toggleRawWrap(); $('#wrapBtn').style.color=on?'var(--brand)':''; renderRespBody(); };

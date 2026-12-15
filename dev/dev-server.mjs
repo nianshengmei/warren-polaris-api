@@ -207,7 +207,16 @@ const handlers = {
   },
 
   /* 原生文件对话框：浏览器里没有，明确告知走输入框降级 */
-  'http/pickFile': async () => ({ cancelled: true, unavailable: true, error: '浏览器调试模式没有系统文件对话框，请用输入框直接填路径' }),
+  /* 调试宿主没有系统对话框。另存为（导出历史用）落一份确定的路径到工作区，
+   * 让真浏览器用例能验到「选地址 → writeFile」这条链路；打开模式保持原来的不可用。 */
+  'http/pickFile': async (p) => {
+    if (p && p.mode === 'save') {
+      const name = (p && p.name) || 'export.txt';
+      const fp = path.join(WORK, name);
+      return { cancelled: false, path: fp, dir: WORK, name, stub: true };
+    }
+    return { cancelled: true, unavailable: true, error: '浏览器调试模式没有系统文件对话框，请用输入框直接填路径' };
+  },
   'http/revealDir': async (p) => ({ path: resolveDir(p.dir), revealed: false }),
   'http/request': async (p) => doRequest(p),
 

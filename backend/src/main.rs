@@ -547,10 +547,13 @@ fn native_dialog(mode: &str, title: &str, name: &str, exts: &str) -> Result<Opti
         .filter(|s| !s.is_empty())
         .collect();
     let patterns = list.iter().map(|e| format!("*.{e}")).collect::<Vec<_>>().join(";");
+    /* 另存为的默认扩展名跟着调用方给的 ext 走：导出历史传 txt，不能补成 .http */
+    let default_ext = list.first().cloned().unwrap_or_else(|| "http".to_string());
+    let label = if default_ext == "txt" { "文本文件" } else { "请求文件" };
     let filter = if patterns.is_empty() {
         "所有文件 (*.*)|*.*".to_string()
     } else {
-        format!("请求文件 ({patterns})|{patterns}|所有文件 (*.*)|*.*")
+        format!("{label} ({patterns})|{patterns}|所有文件 (*.*)|*.*")
     };
     /* PowerShell 单引号字符串转义：' → '' */
     let q = |s: &str| s.replace('\'', "''");
@@ -579,7 +582,7 @@ fn native_dialog(mode: &str, title: &str, name: &str, exts: &str) -> Result<Opti
         ps.push_str(&format!("$d.FileName = '{}'\n", q(name)));
         ps.push_str("$d.OverwritePrompt = $true\n");
         ps.push_str("$d.AddExtension = $true\n");
-        ps.push_str("$d.DefaultExt = 'http'\n");
+        ps.push_str(&format!("$d.DefaultExt = '{}'\n", q(&default_ext)));
         ps.push_str("$d.RestoreDirectory = $true\n");
     } else {
         ps.push_str("$d = New-Object System.Windows.Forms.OpenFileDialog\n");

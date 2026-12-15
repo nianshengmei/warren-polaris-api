@@ -9,7 +9,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const VERSION = '1.2.9';
+const VERSION = '1.2.10';
 let pass = 0;
 function ok(name, fn) { fn(); pass++; console.log('  ok  ' + name); }
 function read(p) { return fs.readFileSync(path.join(root, p), 'utf8'); }
@@ -1248,6 +1248,51 @@ ok('接口名有常驻入口，四个改名入口共用同一条落盘链路', (
   const tabAsks = (ap.match(/renameTabName\(t,n\)/g) || []).length;
   assert(tabAsks === 2, 'tab 双击与右键菜单都要走 renameTabName（实际 ' + tabAsks + ' 处）');
   assert(!/t\.name=n\.trim\(\)\|\|t\.name/.test(ap), '不能再有只改内存、会被 ### 覆盖回去的 tab 改名');
+});
+
+ok('1.2.10：导出最近 10 次调用，多选 + 强制选保存地址', () => {
+  const html = read('ui/index.html');
+  const app = read('ui/app.js');
+  const css = read('ui/app.css');
+  const ex = read('ui/http-export.js');
+  const bk = read('backend/src/main.rs');
+  const dev = read('dev/dev-server.mjs');
+
+  assert(/<script src="\.\/http-export\.js"><\/script>/.test(html), 'index.html 缺 http-export.js');
+  assert(html.indexOf('http-export.js') < html.indexOf('src="./app.js"'), 'http-export.js 必须在 app.js 之前');
+  assert(/id="exportHistoryBtn"/.test(html), '缺顶栏导出按钮');
+  assert(/POLARIS_EXPORT\s*=\s*api/.test(ex), '导出模块没挂 POLARIS_EXPORT');
+  ['pickRecent', 'normalizeEntry', 'formatHistoryTxt', 'exportFileName', 'headerLines'].forEach(k => {
+    assert(ex.includes('function ' + k + '('), 'http-export.js 缺 ' + k);
+  });
+  assert(/history_' \+ stamp\(at\) \+ '\.txt'/.test(ex), '文件名必须是 history_{时间}.txt');
+
+  ['export-modal', 'exp-list', 'exp-row', 'exp-mini', 'exp-count'].forEach(k => {
+    assert(css.includes('.pa-root .' + k) || css.includes('.pa-root .modal.' + k), '缺样式 ' + k);
+  });
+  assert(/function openExportModal\(/.test(app) && /function doExportHistory\(/.test(app), '缺导出入口');
+  const modal = app.slice(app.indexOf('async function openExportModal'), app.indexOf('async function doExportHistory'));
+  assert(modal.includes("http/listResults"), '取数必须走 http/listResults');
+  assert(/pickRecent\(\(r&&r\.items\)\|\|\[\],10\)/.test(modal), '只取最近 10 条');
+  assert(/cb\.type='checkbox'/.test(modal) && /cb\.checked=true/.test(modal), '默认全选的多选框');
+  assert(/'全选'/.test(modal) && /'清空'/.test(modal), '要有全选/清空');
+  assert(/boxes\.filter\(b=>b\.cb\.checked\)/.test(modal), '导出只送勾中的条目');
+  assert(/\$\('#exportHistoryBtn'\)/.test(app), '按钮没绑上');
+
+  const segStart = app.indexOf('async function doExportHistory');
+  const segEnd = app.indexOf('/* =====================', segStart);
+  const seg = app.slice(segStart, segEnd > 0 ? segEnd : undefined);
+  assert(seg.includes("http/getResult"), '逐条读完整快照');
+  assert(seg.includes("E.formatHistoryTxt(picked)"), '格式化交给纯函数');
+  assert(/mode:'save'/.test(seg) && seg.includes("ext:'txt'"), '另存为必须是 txt');
+  const iPick = seg.indexOf("http/pickFile"), iWrite = seg.indexOf("http/writeFile");
+  assert(iPick >= 0 && iWrite > iPick, '必须先选地址再写文件');
+  assert(/p\.cancelled\|\|!p\.path/.test(seg), '取消/无路径时不写文件');
+  assert(!/a\.download|createObjectURL/.test(seg), '不许偷换成浏览器下载（要强制选地址）');
+
+  assert(/let default_ext = list\.first\(\)/.test(bk), '另存为默认扩展名要跟 ext 走');
+  assert(/\$d\.DefaultExt = '\{\}'/.test(bk) && /q\(&default_ext\)/.test(bk), 'DefaultExt 没用上动态值');
+  assert(/p\.mode === 'save'/.test(dev), 'dev-server 的 pickFile 要能验另存为');
 });
 
 console.log('\n' + pass + ' checks passed');

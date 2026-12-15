@@ -48,8 +48,9 @@ npm run check:render
 | `check-ensure-ids.mjs` | 保存时给缺身份的段补齐（原有行不动、光标不跳、幂等）；点 ▶ 运行后文件出现身份行且历史 jsonl 逐次追加 |
 | `check-editor-split.mjs` | 拖 .http 下把手：请求区变高、响应区跟着变矮（不遮挡），两者之和不变；拉到底留最小可视高度、双击复位、收起后拖分隔条再展开仍贴着上沿；反向验证「只吃 bottom 会盖住响应区」 |
 | `check-rename.mjs` | 顶部标题栏 ✎ 改名：`.http` 的 `###`、tab、侧栏、标题栏四处同步，别的段一行不动；双击 tab / 侧栏 ✎ 走同一条链路；Esc、空名、同名不落盘；未保存的新 tab 不动文件 |
+| `check-export.mjs` | 导出最近 10 次调用：面板只列 10 条且默认全选、全选/清空/逐条勾；另存为 `history_{时间}.txt` 后请求与响应字段完整；取消另存为不写文件 |
 
-`check-dup-save` / `check-ensure-ids` / `check-editor-split` / `check-rename` 需要先起 dev-server（它把 `invoke`
+`check-dup-save` / `check-ensure-ids` / `check-editor-split` / `check-rename` / `check-export` 需要先起 dev-server（它把 `invoke`
 落到真实文件系统与真实网络）：
 
 ```bash
@@ -59,6 +60,7 @@ node verify-ui/check-dup-save.mjs
 node verify-ui/check-editor-split.mjs
 node verify-ui/check-ensure-ids.mjs
 node verify-ui/check-rename.mjs
+node verify-ui/check-export.mjs
 ```
 
 `check-render` / `check-method-xss` / `check-body-switch` / `check-dup-id` 用 `file://` 打开
