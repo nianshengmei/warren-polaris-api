@@ -49,8 +49,9 @@ npm run check:render
 | `check-editor-split.mjs` | 拖 .http 下把手：请求区变高、响应区跟着变矮（不遮挡），两者之和不变；拉到底留最小可视高度、双击复位、收起后拖分隔条再展开仍贴着上沿；反向验证「只吃 bottom 会盖住响应区」 |
 | `check-rename.mjs` | 顶部标题栏 ✎ 改名：`.http` 的 `###`、tab、侧栏、标题栏四处同步，别的段一行不动；双击 tab / 侧栏 ✎ 走同一条链路；Esc、空名、同名不落盘；未保存的新 tab 不动文件 |
 | `check-export.mjs` | 导出最近 10 次调用：面板只列 10 条且默认全选、全选/清空/逐条勾；另存为 `history_{时间}.txt` 后请求与响应字段完整；取消另存为不写文件 |
+| `check-live-sync.mjs` | `.http` 改完直接同步到接口页面：干净 tab 与有草稿的脏 tab 都以文件为准，外部改盘自动采用较新内容；全程没有冲突栏、覆盖/载入按钮与 ⚠ 记号 |
 
-`check-dup-save` / `check-ensure-ids` / `check-editor-split` / `check-rename` / `check-export` 需要先起 dev-server（它把 `invoke`
+`check-dup-save` / `check-ensure-ids` / `check-editor-split` / `check-rename` / `check-export` / `check-live-sync` 需要先起 dev-server（它把 `invoke`
 落到真实文件系统与真实网络）：
 
 ```bash
@@ -61,6 +62,7 @@ node verify-ui/check-editor-split.mjs
 node verify-ui/check-ensure-ids.mjs
 node verify-ui/check-rename.mjs
 node verify-ui/check-export.mjs
+node verify-ui/check-live-sync.mjs
 ```
 
 `check-render` / `check-method-xss` / `check-body-switch` / `check-dup-id` 用 `file://` 打开

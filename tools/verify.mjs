@@ -9,7 +9,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const VERSION = '1.2.10';
+const VERSION = '1.2.11';
 let pass = 0;
 function ok(name, fn) { fn(); pass++; console.log('  ok  ' + name); }
 function read(p) { return fs.readFileSync(path.join(root, p), 'utf8'); }
@@ -660,43 +660,55 @@ ok('侧栏头部只留查看态开关：折叠全部 / 展开全部', () => {
   assert(/addEventListener\('focus'/.test(s), '切回窗口仍要自动重扫（手动重读按钮已删除）');
 });
 
-/* ---------- v0.9.0 / S2.2：反向刷新 + 冲突 ---------- */
+/* ---------- 单机同步：.http 是真源，改完直接同步到接口页面 ---------- */
 
-ok('S2.2 反向刷新：干净 tab 同步磁盘，脏 tab 挂冲突', () => {
+ok('单机同步：磁盘变了无条件灌回 tab，不挂冲突', () => {
   const s = read('ui/app.js');
-  ['syncTabsWithDocs', 'applyRequestToTab', 'renderConflictBar', 'resolveConflict'].forEach((k) => {
+  ['syncTabsWithDocs', 'applyRequestToTab', 'renderConflictBar'].forEach((k) => {
     assert(s.indexOf('function ' + k) > 0, 'app.js 缺少 ' + k);
   });
   assert(/syncTabsWithDocs\(\);/.test(s), 'refreshDocs 里要调 syncTabsWithDocs');
-  assert(/if\(t\.dirty\)/.test(s) && /t\.docConflict=\{/.test(s), '脏 tab 必须挂冲突标记而不是覆盖');
+  const fn = s.slice(s.indexOf('function syncTabsWithDocs'), s.indexOf('function renderConflictBar'));
+  assert(/applyRequestToTab\(t,r\)/.test(fn), '要把磁盘那一段灌回 tab');
+  assert(!/if\(t\.dirty\)/.test(fn), 'dirty tab 不能拦住同步');
+  assert(!/t\.docConflict=\{/.test(fn), '不能再挂冲突标记');
+  assert(!/加载磁盘版本|保留我的/.test(s), '不能再出现二选一按钮');
+  assert(!/function resolveConflict/.test(s), '不再需要人工裁决入口');
 });
 
-ok('S2.2 写回基线跟着 tab 走（不能拿刚扫出的 mtime）', () => {
+ok('单机同步：写回基线跟着 tab 走（不能拿刚扫出的 mtime）', () => {
   const s = read('ui/app.js');
   assert(/t\.baseMtime/.test(s), '缺少 tab 级 baseMtime');
   assert(/baseMtime:\s*t\.baseMtime!=null\?t\.baseMtime:f\.g\.mtime/.test(s),
     'saveToDoc 的 baseMtime 必须优先用 tab 基线');
   assert(/function setTabDocRef\(t,path,req,mtime\)/.test(s), 'setTabDocRef 要接收 mtime');
   assert(/CONFLICT/.test(s), '缺少 CONFLICT 分支');
+  assert(!/请选择保留哪一份/.test(s), 'CONFLICT 分支不能再要求人工选一份');
 });
 
-ok('S2.2 冲突栏 UI：三选一，不做隐式覆盖', () => {
-  assert(/id="docConflict"/.test(read('ui/index.html')), 'index.html 缺少冲突栏容器');
+ok('单机同步：冲突栏收起，身份接回提示条照常', () => {
+  assert(/id="docConflict"/.test(read('ui/index.html')), 'index.html 缺少提示容器');
   const s = read('ui/app.js');
-  ['加载磁盘版本', '保留我的', '稍后'].forEach((k) => assert(s.indexOf(k) > 0, '冲突栏缺少按钮 ' + k));
+  assert(/bar\.style\.display='none'/.test(s), '旧冲突容器要一律收起');
+  ['接回', '不用了'].forEach((k) => assert(s.indexOf(k) > 0, '身份接回提示条缺少 ' + k));
   const css = read('ui/app.css');
-  assert(/\.doc-conflict/.test(css) && /\.rtab \.conflict/.test(css), '缺少冲突栏 / tab 标记样式');
+  assert(/\.doc-conflict/.test(css), '身份接回提示条仍需样式');
+  assert(!/\.rtab \.conflict/.test(css), 'tab 上不再有冲突 ⚠ 样式');
 });
 
-ok('S2.2 编辑器：保存前比对 mtime，冲突停手', () => {
+ok('单机同步：编辑器保存前自动收口磁盘版本，不弹冲突条', () => {
   const ed = read('ui/http-editor.js');
-  ['markDiskVersion', 'diskChanged', 'renderConflictHint', 'resolveConflict'].forEach((k) => {
+  ['markDiskVersion', 'diskChanged'].forEach((k) => {
     assert(ed.indexOf('function ' + k) > 0, 'http-editor.js 缺少 ' + k);
   });
-  assert(/await diskChanged\(\)/.test(ed), 'doSave 必须先比对磁盘版本');
-  assert(/S\.loadedText/.test(ed), '需要 loadedText 排除假冲突（mtime 变了但内容一样）');
-  assert(/paFeConflict/.test(ed), '缺少编辑器冲突提示条');
-  assert(/S\.conflict\)\s*\{[\s\S]{0,120}return false/.test(ed), '有冲突时自动保存必须停手');
+  assert(/await diskChanged\(\)/.test(ed), 'doSave 必须先收口磁盘版本');
+  assert(/S\.loadedText/.test(ed), '需要 loadedText 排除假变化（mtime 变了但内容一样）');
+  assert(/S\.dirty \|\| docText\(\) !== S\.loadedText/.test(ed), '本地正在编辑时以本地为准');
+  assert(/setDoc\(diskText\)/.test(ed), '本地没编辑时要采用磁盘内容');
+  ['paFeConflict', 'renderConflictHint', 'resolveConflict', 'S.conflict', '载入磁盘版本', '用本地覆盖'].forEach((k) => {
+    assert(ed.indexOf(k) < 0, '编辑器残留冲突机制 ' + k);
+  });
+  assert(/\}, 150\)/.test(ed), '保存后短延迟刷新接口页面');
 });
 
 /* ---------- v0.9.0 / S2.3：双向跳转 ---------- */
@@ -1293,6 +1305,16 @@ ok('1.2.10：导出最近 10 次调用，多选 + 强制选保存地址', () => 
   assert(/let default_ext = list\.first\(\)/.test(bk), '另存为默认扩展名要跟 ext 走');
   assert(/\$d\.DefaultExt = '\{\}'/.test(bk) && /q\(&default_ext\)/.test(bk), 'DefaultExt 没用上动态值');
   assert(/p\.mode === 'save'/.test(dev), 'dev-server 的 pickFile 要能验另存为');
+});
+
+ok('1.2.11：.http 改动直接同步，冲突二选一不许回来', () => {
+  const app = read('ui/app.js'), ed = read('ui/http-editor.js');
+  assert(/文件内容已更新，已同步 /.test(app), '同步后要有状态反馈');
+  assert(/urlIn\.value=activeTab\(\)\.url/.test(app), '焦点在 URL 框时也要强制对齐');
+  assert(/\}, 150\)/.test(ed), '保存后短延迟刷新接口页面');
+  assert(!/请选择保留哪一份|磁盘上的.*已被外部修改/.test(app), '不能再要求人工裁决');
+  assert(fs.existsSync(path.join(root, 'verify-ui', 'check-live-sync.mjs')), '缺真浏览器同步用例');
+  assert(read('verify-ui/README.md').includes('check-live-sync.mjs'), '用例要列进清单');
 });
 
 console.log('\n' + pass + ' checks passed');

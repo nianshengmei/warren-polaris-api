@@ -265,7 +265,6 @@
 .pa-root .id-reuse{border-bottom-color:rgba(255,122,89,.35);background:linear-gradient(180deg,rgba(255,122,89,.13),rgba(255,122,89,.04))}
 .pa-root .id-reuse .dc-ico{color:var(--brand)}
 .pa-root .id-reuse .dc-msg b{color:var(--ink);font-family:var(--mono);font-weight:600}
-.pa-root .rtab .conflict{font-size:10px;color:var(--warn);flex:none}
 
 /* 请求/响应分隔 */
 .pa-root .split{flex:1;display:flex;flex-direction:column;min-height:0;min-width:0}
