@@ -8,7 +8,8 @@
     "check:lan": "node check-lan.mjs",
     "check:collab": "node check-collab.mjs",
     "check:body": "node check-body-switch.mjs",
-    "check:method": "node check-method-xss.mjs"
+    "check:method": "node check-method-xss.mjs",
+    "check:rename": "node check-rename.mjs"
   },
   "dependencies": {
     "playwright-core": "^1.65.1"

@@ -9,7 +9,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const VERSION = '1.2.8';
+const VERSION = '1.2.9';
 let pass = 0;
 function ok(name, fn) { fn(); pass++; console.log('  ok  ' + name); }
 function read(p) { return fs.readFileSync(path.join(root, p), 'utf8'); }
@@ -1868,6 +1868,34 @@ ok('复制粘贴带来的重复 @interface_id：投影唯一、点击提示、�
   assert(/await recordRun\(req, resp, url\)/.test(fe), 'recordRun 要接在 runRaw 之后');
   assert(/if \(!\(await doSave\(false\)\)\) return/.test(fe), '记历史前先落盘，行号才与磁盘对齐');
   assert(/function ensureIds\(/.test(read('ui/http-identity.js')), '补身份要有纯函数实现');
+});
+
+ok('接口名有常驻入口，四个改名入口共用同一条落盘链路', () => {
+  const html = read('ui/index.html');
+  assert(/<div class="titlebar" id="titlebar">/.test(html), '请求区最上方要有标题栏');
+  assert(/<button class="tb-edit" id="titleEdit"/.test(html), '标题旁要有小编辑按钮');
+  assert(/<span class="tb-name" id="titleName"/.test(html), '标题本身要常驻显示');
+  assert(/\.pa-root \.titlebar\{[^}]*flex:none/.test(read('ui/app.css')), '标题栏 flex:none，不能挤掉 .split 的高度');
+
+  const ap = read('ui/app.js');
+  assert(/function renderTitleBar\(/.test(ap), '标题栏要有渲染入口');
+  assert(/function beginTitleRename\(/.test(ap), '✎ / 双击要能进入行内编辑');
+  assert(/function bindTitleBar\(/.test(ap), '事件要绑在标题栏上（行内编辑会换掉标题节点）');
+  assert(/bindTitleBar\(\);/.test(ap), 'initApi 要真的调 bindTitleBar');
+  assert(/renderAll\(\)\{ renderTabs\(\); renderTitleBar\(\)/.test(ap), 'renderAll 要刷新标题栏');
+  assert(/renderSidebar\(\); renderTitleBar\(\);/.test(ap), '磁盘刷新后标题栏要跟着换');
+
+  /* 唯一的落盘实现：改 ### 标题 + 同步 tab / 侧栏 / 标题栏 */
+  assert(/async function applyRenameRequest\(g,r,name\)/.test(ap), '四条入口要汇到同一个 applyRenameRequest');
+  assert(/DOCS\.store\.writeRequest\(r\.httpSource\.file/.test(ap), '改名必须写回 .http');
+  assert(/title:name, name:name/.test(ap), '改的是那一段的 ### 标题');
+  assert(/renderSidebar\(\); renderTabs\(\); renderTitleBar\(\);/.test(ap), '落盘成功后三处一起对齐');
+  assert(/function renameTabName\(t,name\)/.test(ap), 'tab 侧改名要有统一入口');
+  const saved = ap.slice(ap.indexOf('function renameSaved(g,r)'), ap.indexOf('function renameSaved(g,r)') + 220);
+  assert(/PD\.ask\('重命名请求'/.test(saved) && /applyRenameRequest\(g,r,n\)/.test(saved), '侧栏 ✎ 只负责取名字，落盘交给 applyRenameRequest');
+  const tabAsks = (ap.match(/renameTabName\(t,n\)/g) || []).length;
+  assert(tabAsks === 2, 'tab 双击与右键菜单都要走 renameTabName（实际 ' + tabAsks + ' 处）');
+  assert(!/t\.name=n\.trim\(\)\|\|t\.name/.test(ap), '不能再有只改内存、会被 ### 覆盖回去的 tab 改名');
 });
 
 console.log('\n' + pass + ' checks passed');
