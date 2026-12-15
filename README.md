@@ -16,6 +16,14 @@ DBX 插件 `com.warren.polaris.api` —— API 请求客户端（Rust sidecar �
 
 **v1.0.0：第一个正式版** —— 功能收口。这一版把侧栏顶部那排看不懂的图标（＋ / ↻ / ↧ / ↥）全删了，换成「折叠」「展开」两个纯前端开关（只改查看态，不写映射、不动文件）；`# @interface_id` / `# @file_id` 后面那串值改成倾斜 + 淡一档，跟键名拉开层次。另外 0.9.4 的结果文件回收也在里面：每个接口只留最近 10 份。
 
+**v1.2.10：一键导出最近 10 次调用，可多选、必须选保存地址** —— 这是 `base` 分支的第一个版本（本地 mock 服务与局域网分享/投稿已在开分支时整体移除，`main` 保留旧线）。
+
+- **数据源是 `_results/`，不是历史 jsonl**：`_history/<collection>/<id>.jsonl` 只存摘要与 `resultPath` 指针；完整请求与响应是每次发送后由 `http/saveResult` 落的 `_results/*.json`。`http/listResults` 按时间倒序、`http/getResult` 取回完整 entry，导出链路因此不用动 Rust 存储格式。
+- **顶栏「⇩ 导出历史」**：弹面板列出全局最近 10 次调用（跨接口、跨文件混排，最新在上），默认全选，可逐条勾选或全选/清空，计数实时显示。取数口径收在 `ui/http-export.js` 的 `pickRecent(items, 10)` 里。
+- **完整请求 + 完整响应**：`ui/http-export.js` 的 `formatHistoryTxt` 把选中条逐个格式化成文本块 —— 请求的方法/URL/名称/来源文件/接口 ID/结果文件/Body-Type/头/体，响应的状态与状态文本/ok/耗时/大小/contentType/最终 URL/头/体；二进制体标注 base64 与字节数后照贴，CRLF 归一为 LF。
+- **强制选地址**：`http/pickFile(mode:'save', ext:'txt')` 弹系统另存为，默认名 `history_{YYYYMMDD_HHMMSS}.txt`，取消就一个字节都不写，也不降级成浏览器下载；Windows `SaveFileDialog` 的 `DefaultExt` 改为跟随 `ext`，不再硬补 `.http`。
+- **验收**：`tools/export.test.mjs` 24 项、`tools/verify.mjs` 80 项静态护栏、`verify-ui/check-export.mjs` 45 项真 Chrome（12 份真结果文件只列 10 条、只导出勾中的 2 条、字段逐项比对、取消不写文件）；`tools/all.mjs` 19/19，9 组真浏览器回归全绿。
+
 **v1.2.9：接口名字有了常驻入口，四个改名入口写的是同一个东西** —— 请求区最上方原来只有方法、URL、发送、保存，名字只显示在 tab 上；双击 tab 改的是内存里的标签，下一次按 mtime 刷新会被文件里的 `###` 标题覆盖回去，侧栏 ✎ 才是唯一真正改文件的路径：
 
 - **最上方一行标题**：tab 栏下方新增标题行，显示当前接口名、旁边一个小 ✎ 按钮，右侧提示来自哪个 `.http`。点小按钮或双击标题进入行内编辑，回车提交、Esc 取消。
