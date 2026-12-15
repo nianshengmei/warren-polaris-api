@@ -120,7 +120,8 @@ ok('空列表也产出合法头部，不抛', () => {
   assert.match(t, /没有可导出的记录/);
 });
 ok('头部有时间与条数，条目用 [i/n] 编号', () => {
-  assert.match(txt, /导出时间: 2025-12-15 15:32:30/);
+  /* 期望按本地时区算，别写死某个时区的字符串（CI 跑在 UTC） */
+  assert.match(txt, new RegExp('导出时间: ' + E.fullTime(1765783950000)));
   assert.match(txt, /记录条数: 1/);
   assert.match(txt, /\[1\/1\]/);
 });
