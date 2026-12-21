@@ -32,4 +32,6 @@
 
 ## 四、产物与当前状态
 
-（待发版后补）
+- tag `v1.2.12`（annotated `248c170` → `a24a9e3`），release 490877843，cross-platform run 50756591302 三平台绿，发布构建 #42 run 50756914842 绿。
+- 6 个资产齐全；5 个 target 的 sha256 / size 与 `release-candidates.json`（1836 字节）逐项一致；windows 包 1966165 字节、sha256 `d4e4f157…74ef8e68ba6130ae1e`，已留一份在 `dist/`；包内 24 个文件、`manifest.json` 报 1.2.12、`checksums.json` 23 项全部对上，包内 `ui/app.js` 带「＋ 新建项目 / ＋ 导入项目」、`ui/workspace-map.js` 带 `projects` 归一与 `addProject`、`ui/app.css` 带 `--pc` 项目样式。
+- 仍是 misxzaiz/polaris-api v0.2.0 的派生（Apache-2.0），`LICENSE` / `NOTICE` 在包根，无新增依赖；版本只升 patch。
