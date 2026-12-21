@@ -752,14 +752,16 @@ function renderSidebar(){
 function renderSidebarMapped(tree,q,stat){
   const M=window.POLARIS_MAP;
   const view=M.resolve(DOCS.map,DOCS.dir,(DOCS.files||[]).map(f=>f.path));
+  /* 第一层：项目（真实文件夹，带配色）与逻辑文件夹并列，根上的散 .http 单独成区 */
+  view.projects.forEach(p=>{ const sec=renderProjectNode(p,q,stat); if(sec) tree.appendChild(sec); });
   view.folders.forEach(f=>{ const sec=renderFolderNode(f,q,stat); if(sec) tree.appendChild(sec); });
   /* 根上的散文件单独包一层：它是「拖出文件夹」的投放区，也是根内排序的容器 */
   const rootZone=el('div','root-zone');
   view.unfiled.forEach(node=>{ const n=renderMapFile(node,q,stat,null); if(n) rootZone.appendChild(n); });
   bindRootDrop(rootZone);
   tree.appendChild(rootZone);
-  if(!view.folders.length && !view.unfiled.length){
-    tree.appendChild(elH('div','tree-empty','侧栏是空的。<br>点「＋ 挂载 .http」选一个文件挂到侧栏。'));
+  if(!view.projects.length && !view.folders.length && !view.unfiled.length){
+    tree.appendChild(elH('div','tree-empty','侧栏是空的。<br>点「＋ 挂载 .http」挂一个文件，或「＋ 新建项目」建一个文件夹项目。'));
   }else if(q && stat.shown===0){
     tree.appendChild(el('div','tree-empty','没有匹配「'+q+'」的请求。'));
   }
@@ -768,7 +770,82 @@ function renderSidebarMapped(tree,q,stat){
   mount.onclick=mountFlow;
   const nf=el('button','pending-bar ghost','＋ 新建文件夹');
   nf.onclick=newFolderFlow;
-  tree.append(mount,nf);
+  const np=el('button','pending-bar project-add','＋ 新建项目');
+  np.title='在资源目录下建一个同名文件夹作为项目，登记写进 wpa-workspace.json；之后用项目头的 ＋ 一条条关联 .http';
+  np.onclick=newProjectFlow;
+  const ip=el('button','pending-bar project-add ghost','＋ 导入项目');
+  ip.title='填一个已有文件夹路径，自动把文件夹下所有 .http / .rest 关联成一个项目';
+  ip.onclick=importProjectFlow;
+  tree.append(mount,nf,np,ip);
+}
+
+/* 项目节点：与文件夹同源（映射里的 projects），但绑定磁盘文件夹 dir 且带自己的配色。
+ * 项目下每个文件仍走 renderMapFile → renderFileGroup，和根 / 文件夹里的文件完全一致。 */
+function renderProjectNode(p,q,stat){
+  const M=window.POLARIS_MAP;
+  const body=el('div','project-body');
+  let any=false;
+  p.files.forEach(node=>{ const n=renderMapFile(node,q,stat,null,p.name); if(n){ body.appendChild(n); any=true; } });
+  if(q && !any) return null;
+  const sec=el('div','project'+(p.collapsed&&!q?' collapsed':''));
+  sec.style.setProperty('--pc',p.color);
+  const head=el('div','project-head');
+  head.innerHTML=`<span class="caret">▼</span><span class="pico">◆</span><span class="pname">${esc(p.name)}</span><span class="gcount">${p.files.length}</span>`;
+  head.title='项目 · '+p.dir+'\n目录与配色写在 wpa-workspace.json；删除项目只摘登记，不删文件';
+  const act=el('span','gact');
+  const add=el('button','x','＋'); add.title='关联一个 .http 到本项目'; add.onclick=e=>{e.stopPropagation();linkFileToProject(p);};
+  const col=el('button','x','◑'); col.title='更换项目配色'; col.onclick=e=>{e.stopPropagation();toggleProjectPalette(sec,p);};
+  const ren=el('button','x','✎'); ren.title='重命名项目（只改登记，不改磁盘文件夹名）'; ren.onclick=e=>{e.stopPropagation();renameProjectFlow(p);};
+  const del=el('button','x','🗑'); del.title='删除项目（文件退回根，磁盘文件夹与 .http 都不动）'; del.onclick=e=>{e.stopPropagation();removeProjectFlow(p);};
+  act.append(add,col,ren,del); head.appendChild(act);
+  head.onclick=()=>{
+    const r=M.setProjectCollapsed(DOCS.map,p.name,!p.collapsed);
+    if(r.ok){ DOCS.map=r.map; saveWorkspaceMap(); renderSidebar(); }
+  };
+  /* 项目头 / 项目体 = 文件投放区：拖进来就关联到本项目 */
+  bindProjectDrop(sec,head,p);
+  bindProjectDrop(sec,body,p);
+  sec.append(head,body);
+  return sec;
+}
+
+function toggleProjectPalette(sec,p){
+  const old=sec.querySelector('.proj-palette');
+  if(old){ old.remove(); return; }
+  const M=window.POLARIS_MAP;
+  const box=el('div','proj-palette');
+  M.COLORS.forEach(c=>{
+    const b=el('button','proj-swatch'+(c===p.color?' on':''));
+    b.style.background=c; b.title='把项目设成 '+c;
+    b.onclick=async e=>{
+      e.stopPropagation();
+      const r=M.setProjectColor(DOCS.map,p.name,c);
+      if(!r.ok) return;
+      DOCS.map=r.map;
+      if(await saveWorkspaceMap()){ renderSidebar(); setStatus('项目配色已更新','ok'); }
+    };
+    box.appendChild(b);
+  });
+  sec.insertBefore(box,sec.querySelector('.project-body'));
+}
+
+/* 拖一个已登记文件到项目 = 关联到该项目（只改映射，不动文件） */
+function bindProjectDrop(sec,target,p){
+  target.addEventListener('dragover',e=>{
+    if(!dragFile) return;
+    e.preventDefault(); e.stopPropagation();
+    e.dataTransfer.dropEffect='move';
+    sec.classList.add('drop-on');
+  });
+  target.addEventListener('dragleave',e=>{ if(!sec.contains(e.relatedTarget)) sec.classList.remove('drop-on'); });
+  target.addEventListener('drop',e=>{
+    if(!dragFile) return;
+    e.preventDefault(); e.stopPropagation();
+    sec.classList.remove('drop-on');
+    const src=dragFile; dragFile=null;
+    const hit=(DOCS.map.projects||[]).find(x=>x.name===p.name);
+    applyFileMove(src.entry,null,dropIndex((hit&&hit.files)||[],src.entry,null,true),p.name);
+  });
 }
 
 function renderFolderNode(f,q,stat){
@@ -842,35 +919,40 @@ function dropIndex(list,entry,targetEntry,after){
 }
 
 /* 落盘 → 重渲染。失败时 DOCS.map 保持原样（moveTo 返回的是新对象，没赋值就还没生效） */
-async function applyFileMove(entry,folder,index){
+async function applyFileMove(entry,folder,index,project){
   const M=window.POLARIS_MAP;
   if(!M||!DOCS.map) return;
-  const r=M.moveTo(DOCS.map,entry,folder,index);
+  /* project 非空 = 关联到项目；否则仍是原来的「文件夹 / 根」归位 */
+  const r=project!=null?M.moveToProject(DOCS.map,entry,project,index):M.moveTo(DOCS.map,entry,folder,index);
   if(!r.ok){
-    setStatus(r.reason==='NO_FOLDER'?'目标文件夹已经不在了':'这个文件不在映射里，先打开一次再拖','warn');
+    setStatus((r.reason==='NO_FOLDER'||r.reason==='NO_PROJECT')?'目标已经不在了':'这个文件不在映射里，先打开一次再拖','warn');
     return;
   }
   let next=r.map;
-  /* 拖进折叠的文件夹就顺手展开：否则用户看不到自己刚拖进去的东西 */
-  if(folder!=null){
-    const f=(next.folders||[]).find(x=>x.name===folder);
-    if(f&&f.collapsed){ const c=M.setFolderCollapsed(next,folder,false); if(c.ok) next=c.map; }
+  /* 拖进折叠的容器就顺手展开：否则看不到自己刚拖进去的东西 */
+  const name=project!=null?project:folder;
+  if(name!=null){
+    const hit=project!=null?(next.projects||[]).find(x=>x.name===name):(next.folders||[]).find(x=>x.name===name);
+    if(hit&&hit.collapsed){
+      const c=project!=null?M.setProjectCollapsed(next,name,false):M.setFolderCollapsed(next,name,false);
+      if(c.ok) next=c.map;
+    }
   }
   DOCS.map=next;
   if(!await saveWorkspaceMap()) return;
   renderSidebar();
-  setStatus(folder==null?'已移回根目录':('已归入「'+folder+'」'),'ok');
+  setStatus(project!=null?('已关联到项目「'+project+'」'):(folder==null?'已移回根目录':('已归入「'+folder+'」')),'ok');
 }
 
 /* 一个文件行既是拖拽源，也是投放目标（落在它上/下半区 = 插到前/后）。
  * 拖拽手柄只给「文件头」：请求行是独立的 draggable，套在同一 draggable 里会互相抢。 */
-function bindFileDrag(elem,node,folder){
+function bindFileDrag(elem,node,folder,project){
   const handle=elem.querySelector('.group-head')||elem;
   handle.draggable=true;
   handle.addEventListener('dragstart',e=>{
     /* 从 </> / ✎ / 🗑 上按下不算拖整行（与「点按钮不折叠」同一条约定） */
     if(e.target&&e.target.closest&&e.target.closest('.gact')){ e.preventDefault(); return; }
-    dragFile={entry:node.entry,folder:folder};
+    dragFile={entry:node.entry,folder:folder,project:project||null};
     dragRid=null;
     try{ e.dataTransfer.effectAllowed='move'; e.dataTransfer.setData('text/plain',node.entry); }catch(_){}
     elem.classList.add('dragging-file');
@@ -893,9 +975,11 @@ function bindFileDrag(elem,node,folder){
     elem.classList.remove('drop-before','drop-after');
     const src=dragFile; dragFile=null;
     if(entryKey(src.entry)===entryKey(node.entry)) return;
-    const hit=folder==null?null:(DOCS.map.folders||[]).find(x=>x.name===folder);
-    const list=folder==null?(DOCS.map.unfiled||[]):((hit&&hit.files)||[]);
-    applyFileMove(src.entry,folder,dropIndex(list,src.entry,node.entry,after));
+    const hit=project!=null?(DOCS.map.projects||[]).find(x=>x.name===project)
+             :(folder==null?null:(DOCS.map.folders||[]).find(x=>x.name===folder));
+    const list=project!=null?((hit&&hit.files)||[])
+              :(folder==null?(DOCS.map.unfiled||[]):((hit&&hit.files)||[]));
+    applyFileMove(src.entry,folder,dropIndex(list,src.entry,node.entry,after),project);
   });
 }
 
@@ -916,7 +1000,7 @@ function bindRootDrop(zone){
   });
 }
 
-function renderMapFile(node,q,stat,folder){
+function renderMapFile(node,q,stat,folder,project){
   if(node.dup) return null;             // 同一文件登记两次：只认第一条
   const g=node.exists===false?null:groupOfPath(node.path);
   if(!g){
@@ -930,7 +1014,7 @@ function renderMapFile(node,q,stat,folder){
     const cnt=fileEl.querySelector('.gcount');
     if(cnt) cnt.insertAdjacentElement('beforebegin',tag);
   }
-  bindFileDrag(fileEl,node,folder);
+  bindFileDrag(fileEl,node,folder,project);
   return fileEl;
 }
 
@@ -1073,6 +1157,123 @@ async function mountFlow(){
   const E=window.POLARIS_EDITOR;
   if(!E||!E.pickAndOpen){ setStatus('当前环境没有可用的文件选择器','warn'); return; }
   await E.pickAndOpen();
+}
+
+/* ---------- 项目：新建 / 导入 / 手动关联 / 重命名 / 删除（S2.6） ----------
+ * 项目 = 磁盘上一个真实文件夹 + 映射里的一组登记。新建只建空文件夹，
+ * .http 之后一条条手动关联；导入才扫整个文件夹自动关联。两者都只写映射，不删文件。 */
+
+/* 项目名同时也是磁盘文件夹名：挡掉路径分隔符与 Windows 非法字符，别让 ensureDir 建到别处 */
+function safeProjectName(v){
+  const s=String(v==null?'':v).trim();
+  if(!s || /[\\/:*?"<>|]/.test(s) || s==='.' || s==='..') return null;
+  return s;
+}
+
+async function newProjectFlow(){
+  PD.ask('新建项目',{label:'项目名称',value:'新项目',
+    sub:'在资源目录下建同名文件夹，登记写进 wpa-workspace.json；之后用项目头的 ＋ 一条条关联 .http。'},async v=>{
+    if(v==null) return;
+    const name=safeProjectName(v);
+    if(!name){ setStatus('项目名不能包含路径分隔符或非法字符','err'); return; }
+    const M=window.POLARIS_MAP;
+    const abs=M.toAbs(DOCS.dir,name);
+    try{ await DBX.invoke('http/ensureDir',{dir:abs}); }
+    catch(e){ setStatus('创建项目文件夹失败：'+((e&&e.message)||e),'err'); return; }
+    const r=M.addProject(DOCS.map,name,M.toEntry(DOCS.dir,abs),M.nextColor(DOCS.map));
+    if(!r.ok){ setStatus(r.reason==='EXISTS'?'已有同名项目或文件夹':'项目名不能为空','err'); return; }
+    DOCS.map=r.map;
+    if(await saveWorkspaceMap()){ renderSidebar(); setStatus('已新建项目「'+name+'」，用项目头的 ＋ 关联 .http','ok'); }
+  });
+}
+
+async function importProjectFlow(){
+  PD.ask('导入项目',{label:'项目文件夹路径',value:DOCS.dir,
+    sub:'填绝对路径或相对资源目录的路径；该文件夹下所有 .http / .rest 会自动关联成一个项目。'},async v=>{
+    if(v==null) return;
+    const raw=String(v).trim(); if(!raw) return;
+    const M=window.POLARIS_MAP;
+    const clean=raw.replace(/[\\/]+$/,'');
+    const abs=M.isAbs(clean)?clean:M.toAbs(DOCS.dir,clean);
+    let listed;
+    try{ listed=await DBX.invoke('http/listFiles',{dir:abs,recursive:true}); }
+    catch(e){ setStatus('读取项目文件夹失败：'+((e&&e.message)||e),'err'); return; }
+    const name=M.baseName(clean);
+    const r=M.addProject(DOCS.map,name,M.toEntry(DOCS.dir,abs),M.nextColor(DOCS.map));
+    if(!r.ok){ setStatus(r.reason==='EXISTS'?'已有同名项目或文件夹：'+name:'项目文件夹路径不能为空','err'); return; }
+    let map=r.map;
+    const files=(listed&&listed.files)||[];
+    let linked=0;
+    files.forEach(f=>{
+      const fp=f&&(f.path||f.file);
+      if(!fp) return;
+      const rr=M.registerProject(map,DOCS.dir,fp,name);
+      if(rr.ok){ map=rr.map; linked++; }
+    });
+    DOCS.map=map;
+    if(await saveWorkspaceMap()){ await refreshDocs(true); renderSidebar();
+      setStatus('已导入项目「'+name+'」，自动关联 '+linked+' 个 .http','ok'); }
+  });
+}
+
+/* 新建项目后一条条关联：优先走系统文件选择器，拿不到就退回填路径（调试宿主没有对话框） */
+async function linkFileToProject(p){
+  const E=window.POLARIS_EDITOR;
+  let abs=null;
+  if(E&&E.pickNative){
+    let pick=null;
+    try{ pick=await E.pickNative('open'); }catch(e){ pick=null; }
+    if(pick&&!pick.cancelled) abs=pick.path||null;
+    else if(pick&&pick.unavailable){ /* 明确没有对话框 → 直接走输入框 */ }
+    else if(!pick||pick.cancelled) return;   // 用户取消
+  }
+  if(!abs){ askLinkPath(p); return; }
+  await applyLinkPath(p,abs);
+}
+
+function askLinkPath(p){
+  PD.ask('关联 .http 到「'+p.name+'」',{label:'文件路径',value:p.dir,
+    sub:'填 .http / .rest 的绝对路径或相对资源目录的路径；只登记到本项目，文件内容不动。',okText:'关联'},v=>{
+    if(v==null) return;
+    const M=window.POLARIS_MAP;
+    const raw=String(v).trim(); if(!raw) return;
+    applyLinkPath(p,M.isAbs(raw)?raw:M.toAbs(DOCS.dir,raw));
+  });
+}
+
+async function applyLinkPath(p,abs){
+  const M=window.POLARIS_MAP;
+  if(!/\.(http|rest)$/i.test(abs)){ setStatus('只能关联 .http / .rest 文件','warn'); return; }
+  let st=null;
+  try{ st=await DOCS.store.host.stat(abs); }catch(e){}
+  if(!st||!st.exists){ setStatus('这个路径下没有文件：'+abs,'err'); return; }
+  const r=M.registerProject(DOCS.map,DOCS.dir,abs,p.name);
+  if(!r.ok){ setStatus('关联失败：项目已经不在了','err'); return; }
+  DOCS.map=r.map;
+  if(await saveWorkspaceMap()){ await refreshDocs(true); renderSidebar();
+    setStatus('已把 '+M.baseName(abs)+' 关联到项目「'+p.name+'」','ok'); }
+}
+
+function renameProjectFlow(p){
+  PD.ask('重命名项目',{label:'名称',value:p.name,sub:'只改 wpa-workspace.json 里的项目名，磁盘文件夹不改名。'},async n=>{
+    if(n==null) return;
+    const M=window.POLARIS_MAP;
+    const r=M.renameProject(DOCS.map,p.name,n);
+    if(!r.ok){ setStatus(r.reason==='EXISTS'?'已有同名项目或文件夹':(r.reason==='EMPTY_NAME'?'名称不能为空':'改不了这个项目'),'err'); return; }
+    DOCS.map=r.map;
+    if(await saveWorkspaceMap()){ renderSidebar(); setStatus('项目已重命名','ok'); }
+  });
+}
+
+function removeProjectFlow(p){
+  PD.confirm('删除项目「'+p.name+'」？\n里面的 '+p.files.length+' 个 .http 会退回根，磁盘文件夹与文件都不删除。',async ok=>{
+    if(!ok) return;
+    const M=window.POLARIS_MAP;
+    const r=M.removeProject(DOCS.map,p.name);
+    if(!r.ok){ setStatus('删不掉这个项目','err'); return; }
+    DOCS.map=r.map;
+    if(await saveWorkspaceMap()){ renderSidebar(); setStatus('已删除项目，文件退回根','ok'); }
+  });
 }
 
 function newFolderFlow(){

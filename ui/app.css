@@ -159,6 +159,26 @@
 .pa-root .folder-head:hover .gact{display:flex}
 .pa-root .folder-head:hover .gcount{display:none}
 .pa-root .folder-body{margin-left:13px;padding-left:4px;border-left:1px solid var(--line)}
+/* 项目（S2.6）：对应磁盘上一个真实文件夹，--pc 由 wpa-workspace.json 的 color 提供。
+   左侧色条 + 项目体竖线 + 菱形图标，和普通逻辑文件夹一眼可分。 */
+.pa-root .project{margin-bottom:5px;border:1px solid var(--line);border-left:3px solid var(--pc);border-radius:var(--r-sm);background:var(--surface);transition:box-shadow .12s}
+.pa-root .project.drop-on{box-shadow:inset 0 0 0 1px var(--pc)}
+.pa-root .project-head{display:flex;align-items:center;gap:6px;padding:5px 8px;border-radius:var(--r-sm);cursor:pointer;user-select:none;color:var(--dim)}
+.pa-root .project-head:hover{background:var(--surface-2)}
+.pa-root .project-head .caret{width:12px;font-size:9px;color:var(--dimmer);transition:transform .15s;flex:none;text-align:center}
+.pa-root .project.collapsed .project-head .caret{transform:rotate(-90deg)}
+.pa-root .project.collapsed .project-body{display:none}
+.pa-root .project-head .pico{font-size:9px;color:var(--pc);flex:none}
+.pa-root .project-head .pname{flex:1;font-size:11.5px;font-weight:700;color:var(--pc);letter-spacing:.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pa-root .project-head .gcount{font-size:10px;color:var(--dimmer);border-radius:20px;padding:1px 7px;background:var(--surface-2)}
+.pa-root .project-head .gact{display:none;gap:2px}
+.pa-root .project-head:hover .gact{display:flex}
+.pa-root .project-head:hover .gcount{display:none}
+.pa-root .project-body{margin-left:14px;padding-left:5px;border-left:1px solid var(--pc);min-height:4px}
+.pa-root .proj-palette{display:flex;gap:7px;align-items:center;padding:5px 10px}
+.pa-root .proj-swatch{width:15px;height:15px;border-radius:50%;border:1px solid transparent;cursor:pointer;padding:0;flex:none}
+.pa-root .proj-swatch.on{border-color:var(--ink);box-shadow:0 0 0 2px var(--surface-2)}
+.pa-root .pending-bar.project-add{color:var(--brand)}
 /* 外部文件：目录之外、只记绝对路径的那种 */
 .pa-root .outside-tag{flex:none;font-size:9px;color:var(--dimmer);border:1px solid var(--line);border-radius:3px;padding:0 4px}
 /* 登记了但文件找不到：灰色占位，可重新定位 / 移除登记 */

@@ -296,6 +296,99 @@ async function main() {
     assert.ok(JSON.parse(txt).folders[0].files[0] === 'a.http');
   });
 
+  /* ---------- 项目（S2.6） ---------- */
+  await ok('旧映射没有 projects 时补空数组，stringify 键序 version → folders → projects → unfiled', () => {
+    const m = M.normalize({ version: 1, folders: [], unfiled: ['a.http'] });
+    assert.deepEqual(m.projects, []);
+    const txt = M.stringify(m);
+    assert.match(txt, /"folders": \[\],\n  "projects": \[\],\n  "unfiled":/);
+    assert.deepEqual(JSON.parse(txt).projects, []);
+  });
+
+  await ok('addProject：名称/目录必填、不重名、颜色按序轮转、坏色归一', () => {
+    let m = M.blank();
+    const a = M.addProject(m, '支付', '支付');
+    assert.equal(a.ok, true); m = a.map;
+    assert.equal(m.projects[0].color, M.COLORS[0]);
+    const b = M.addProject(m, '订单', '订单');
+    assert.equal(b.ok, true); m = b.map;
+    assert.equal(m.projects[1].color, M.COLORS[1], '不传色自动取下一色');
+    assert.equal(M.colorOf('#zzz'), M.COLORS[0]);
+    assert.equal(M.addProject(m, '', 'x').reason, 'EMPTY_NAME');
+    assert.equal(M.addProject(m, '支付', 'x').reason, 'EXISTS');
+    assert.equal(M.addProject(m, '新', '').reason, 'EMPTY_DIR');
+    assert.equal(M.addFolder(m, '支付').reason, 'EXISTS', '项目名与文件夹名共用命名空间');
+  });
+
+  await ok('registerProject：一条条关联到项目，已在别处登记的先摘掉，重复关联不重复', () => {
+    let m = M.addProject(M.blank(), '支付', '支付').map;
+    m = M.register(m, dir, path.join(dir, 'a.http')).map;
+    const r = M.registerProject(m, dir, path.join(dir, 'a.http'), '支付');
+    assert.equal(r.ok, true); m = r.map;
+    assert.deepEqual(m.unfiled, []);
+    assert.deepEqual(m.projects[0].files, ['a.http']);
+    assert.deepEqual(M.registerProject(m, dir, path.join(dir, 'a.http'), '支付').map.projects[0].files, ['a.http']);
+    assert.equal(M.registerProject(m, dir, path.join(dir, 'b.http'), '不存在').reason, 'NO_PROJECT');
+  });
+
+  await ok('normalize 去重跨 folders / projects / unfiled：一个文件只在一处', () => {
+    const m = M.normalize({
+      folders: [{ name: 'F', files: ['a.http'] }],
+      projects: [{ name: 'P', dir: 'P', files: ['a.http', 'b.http'] }],
+      unfiled: ['b.http', 'c.http']
+    });
+    assert.deepEqual(m.folders[0].files, ['a.http']);
+    assert.deepEqual(m.projects[0].files, ['b.http']);
+    assert.deepEqual(m.unfiled, ['c.http']);
+    assert.deepEqual(M.entries(m).sort(), ['a.http', 'b.http', 'c.http']);
+    assert.equal(M.projectOf(m, 'b.http'), 'P');
+    assert.equal(M.projectOf(m, 'c.http'), null);
+  });
+
+  await ok('resolve 返回 projects：dir 绝对化、files 是 node、missing 计入项目文件', () => {
+    let m = M.addProject(M.blank(), '支付', '支付').map;
+    m = M.registerProject(m, dir, path.join(dir, 'a.http'), '支付').map;
+    m = M.registerProject(m, dir, path.join(dir, 'gone.http'), '支付').map;
+    const v = M.resolve(m, dir, [path.join(dir, 'a.http')]);
+    assert.equal(v.projects.length, 1);
+    assert.equal(v.projects[0].dir, path.join(dir, '支付'));
+    assert.equal(v.projects[0].files[0].name, 'a');
+    assert.equal(v.projects[0].files[1].exists, false);
+    assert.equal(v.missing, 1);
+  });
+
+  await ok('moveToProject / removeProject：拖进项目、删项目时文件退回根且磁盘不动', () => {
+    fs.writeFileSync(path.join(dir, 'x.http'), '### keep\nGET https://example.com/x\n', 'utf8');
+    let m = M.blank();
+    m = M.register(m, dir, path.join(dir, 'x.http')).map;
+    m = M.register(m, dir, path.join(dir, 'y.http')).map;
+    m = M.addProject(m, '支付', '支付').map;
+    const mv = M.moveToProject(m, 'x.http', '支付', 0);
+    assert.equal(mv.ok, true); m = mv.map;
+    assert.deepEqual(m.projects[0].files, ['x.http']);
+    assert.deepEqual(m.unfiled, ['y.http']);
+    assert.equal(M.setProjectColor(m, '支付', M.COLORS[3]).map.projects[0].color, M.COLORS[3]);
+    assert.equal(M.setProjectCollapsed(m, '支付', true).map.projects[0].collapsed, true);
+    assert.equal(M.renameProject(m, '支付', '收款').map.projects[0].name, '收款');
+    const rm = M.removeProject(m, '支付');
+    assert.equal(rm.moved, 1);
+    assert.equal(rm.dir, '支付');
+    assert.deepEqual(rm.map.projects, []);
+    assert.deepEqual(rm.map.unfiled, ['y.http', 'x.http']);
+    assert.ok(fs.existsSync(path.join(dir, 'x.http')), '删项目绝不动磁盘上的文件');
+  });
+
+  await ok('项目完整落盘读回：projects 字段、颜色、目录与文件顺序都在', async () => {
+    let m = M.addProject(M.blank(), '支付', '支付', M.COLORS[2]).map;
+    m = M.registerProject(m, dir, path.join(dir, 'a.http'), '支付').map;
+    assert.equal((await M.save(host, dir, m)).ok, true);
+    const r = await M.load(host, dir);
+    assert.equal(r.map.projects.length, 1);
+    assert.equal(r.map.projects[0].color, M.COLORS[2]);
+    assert.equal(r.map.projects[0].dir, '支付');
+    assert.deepEqual(r.map.projects[0].files, ['a.http']);
+  });
+
   fs.rmSync(dir, { recursive: true, force: true });
   fs.rmSync(ext, { recursive: true, force: true });
   console.log('\n' + pass + ' checks passed');

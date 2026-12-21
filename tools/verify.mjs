@@ -9,7 +9,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const VERSION = '1.2.11';
+const VERSION = '1.2.12';
 let pass = 0;
 function ok(name, fn) { fn(); pass++; console.log('  ok  ' + name); }
 function read(p) { return fs.readFileSync(path.join(root, p), 'utf8'); }
@@ -1315,6 +1315,40 @@ ok('1.2.11：.http 改动直接同步，冲突二选一不许回来', () => {
   assert(!/请选择保留哪一份|磁盘上的.*已被外部修改/.test(app), '不能再要求人工裁决');
   assert(fs.existsSync(path.join(root, 'verify-ui', 'check-live-sync.mjs')), '缺真浏览器同步用例');
   assert(read('verify-ui/README.md').includes('check-live-sync.mjs'), '用例要列进清单');
+});
+
+ok('1.2.12：侧栏项目 = 磁盘文件夹 + json 登记 + 独立配色', () => {
+  const map = read('ui/workspace-map.js'), app = read('ui/app.js'), css = read('ui/app.css');
+  assert(/var COLORS = \[/.test(map) && /COLORS: COLORS/.test(map), '缺项目调色板与导出');
+  assert(/projects: projects/.test(map) && /out\.projects = m\.projects\.map/.test(map), 'normalize/stringify 要收 projects');
+  assert(/color: colorOf\(p\.color\)/.test(map) && /dir: str\(p\.dir\)\.trim\(\)/.test(map), '项目色与目录要归一');
+  assert(/\(map\.projects \|\| \[\]\)\.forEach/.test(map), 'entries/detach 要覆盖项目下的文件');
+  assert(/projects: m\.projects\.map/.test(map), 'resolve 要返回项目树');
+  ['addProject', 'renameProject', 'removeProject', 'setProjectCollapsed', 'setProjectColor',
+   'moveToProject', 'registerProject', 'projectOf', 'nextColor', 'colorOf'].forEach(k => {
+    assert(map.includes('function ' + k + '('), 'workspace-map.js 缺 ' + k);
+    assert(map.includes(k + ': ' + k), k + ' 没导出');
+  });
+  const rm = map.slice(map.indexOf('function removeProject'), map.indexOf('function setProjectCollapsed'));
+  assert(rm.includes('m.unfiled = m.unfiled.concat(hit.files)') && !/host\.remove|unlink/.test(rm), '删项目只摘登记，不许删文件');
+
+  ['renderProjectNode', 'toggleProjectPalette', 'bindProjectDrop', 'safeProjectName',
+   'newProjectFlow', 'importProjectFlow', 'linkFileToProject', 'askLinkPath', 'applyLinkPath',
+   'renameProjectFlow', 'removeProjectFlow'].forEach(k => {
+    assert(app.includes('function ' + k + '(') || app.includes('async function ' + k + '('), 'app.js 缺 ' + k);
+  });
+  assert(/view\.projects\.forEach/.test(app), '侧栏第一层要渲染项目');
+  assert(/renderMapFile\(node,q,stat,null,p\.name\)/.test(app), '项目下文件要复用现有文件节点');
+  assert(app.includes('＋ 新建项目') && app.includes('＋ 导入项目'), '缺两个项目入口');
+  assert(app.includes("http/ensureDir"), '新建项目要真建文件夹');
+  assert(app.includes("http/listFiles"), '导入项目要扫文件夹');
+  assert(app.includes('M.registerProject') && app.includes('M.moveToProject'), '手动关联/拖拽要落到映射纯函数');
+  assert(/M\.entries\(DOCS\.map\)/.test(app), '侧栏数据仍只从映射条目来（项目文件自动在其中）');
+  assert(!/http\/pickDir|http\/listDirs|http\/pickFolder/.test(app), '不许为选文件夹新增 Rust 命令');
+  assert(/--pc/.test(css) && /\.project-head/.test(css) && /\.proj-swatch/.test(css), '缺项目配色样式');
+  assert(fs.existsSync(path.join(root, 'verify-ui', 'check-project.mjs')), '缺项目真浏览器用例');
+  assert(read('verify-ui/README.md').includes('check-project.mjs'), '用例要列进清单');
+  assert(read('verify-ui/package.json').includes('check:project'), '用例要登记进 package.json');
 });
 
 console.log('\n' + pass + ' checks passed');

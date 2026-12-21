@@ -8,7 +8,8 @@
     "check:method": "node check-method-xss.mjs",
     "check:rename": "node check-rename.mjs",
     "check:export": "node check-export.mjs",
-    "check:live-sync": "node check-live-sync.mjs"
+    "check:live-sync": "node check-live-sync.mjs",
+    "check:project": "node check-project.mjs"
   },
   "dependencies": {
     "playwright-core": "^1.65.1"

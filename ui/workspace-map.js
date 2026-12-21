@@ -24,6 +24,15 @@
   var FILE = 'wpa-workspace.json';
   var VERSION = 1;
 
+  /* 项目配色：与侧栏 method 色同族，暗色底上够亮、彼此能分开。
+   * 项目色写进映射的 color 字段；坏值 / 旧值一律归到第一个，不让手改 JSON 弄出花屏。 */
+  var COLORS = ['#a371f7', '#3fb950', '#4493f8', '#d29922', '#f778ba', '#39c5cf'];
+
+  function colorOf(v) {
+    var c = str(v).trim().toLowerCase();
+    return COLORS.indexOf(c) >= 0 ? c : COLORS[0];
+  }
+
   /* ---------- 小工具 ---------- */
 
   function str(v) { return String(v == null ? '' : v); }
@@ -101,7 +110,7 @@
 
   /* ---------- 归一化 ---------- */
 
-  function blank() { return { version: VERSION, folders: [], unfiled: [] }; }
+  function blank() { return { version: VERSION, folders: [], projects: [], unfiled: [] }; }
 
   /* 把任意输入收拾成合法形状：丢弃空串、去重（先到先得）、补默认值。
    * 坏数据不抛异常 —— 侧栏宁可少几行，也不能因为一个手改坏的 JSON 打不开。 */
@@ -136,6 +145,27 @@
       });
     }
 
+    /* 项目：name / dir / color / collapsed / files。dir 沿用 entry 的路径形态
+     * （映射同目录内写相对，外部写绝对）；files 也走 take，保证「一个文件只在一处」。 */
+    var projects = [];
+    var rawProjects = Array.isArray(src.projects) ? src.projects : [];
+    for (var k2 = 0; k2 < rawProjects.length; k2++) {
+      var p = rawProjects[k2] || {};
+      var pfiles = [];
+      var rp = Array.isArray(p.files) ? p.files : [];
+      for (var j2 = 0; j2 < rp.length; j2++) {
+        var pe = take(rp[j2]);
+        if (pe) pfiles.push(pe);
+      }
+      projects.push({
+        name: str(p.name).trim() || ('未命名项目 ' + (k2 + 1)),
+        dir: str(p.dir).trim(),
+        color: colorOf(p.color),
+        collapsed: !!p.collapsed,
+        files: pfiles
+      });
+    }
+
     var unfiled = [];
     var ru = Array.isArray(src.unfiled) ? src.unfiled : [];
     for (var m = 0; m < ru.length; m++) {
@@ -143,11 +173,11 @@
       if (u) unfiled.push(u);
     }
 
-    var out = { version: VERSION, folders: folders, unfiled: unfiled, dupes: dupes };
+    var out = { version: VERSION, folders: folders, projects: projects, unfiled: unfiled, dupes: dupes };
 
     /* 顶层未知字段原样带走，避免以后加字段时被这一步抹掉 */
     Object.keys(src).forEach(function (k) {
-      if (k === 'version' || k === 'folders' || k === 'unfiled' || k === 'dupes') return;
+      if (k === 'version' || k === 'folders' || k === 'projects' || k === 'unfiled' || k === 'dupes') return;
       out[k] = src[k];
     });
     return out;
@@ -183,12 +213,15 @@
   /* 映射文件的文本形态：固定键顺序 + 2 空格缩进 + 末尾换行（diff 好看，人也好手改） */
   function stringify(map) {
     var m = normalize(map);
-    var out = { version: VERSION, folders: [], unfiled: m.unfiled };
+    var out = { version: VERSION, folders: [], projects: [], unfiled: m.unfiled };
     out.folders = m.folders.map(function (f) {
       return { name: f.name, collapsed: !!f.collapsed, files: f.files.slice() };
     });
+    out.projects = m.projects.map(function (p) {
+      return { name: p.name, dir: p.dir, color: p.color, collapsed: !!p.collapsed, files: p.files.slice() };
+    });
     Object.keys(m).forEach(function (k) {
-      if (k === 'version' || k === 'folders' || k === 'unfiled' || k === 'dupes') return;
+      if (k === 'version' || k === 'folders' || k === 'projects' || k === 'unfiled' || k === 'dupes') return;
       if (k === 'path' || k === 'mtime') return;
       out[k] = m[k];
     });
@@ -236,6 +269,7 @@
   function entries(map) {
     var out = [];
     (map.folders || []).forEach(function (f) { (f.files || []).forEach(function (e) { out.push(e); }); });
+    (map.projects || []).forEach(function (p) { (p.files || []).forEach(function (e) { out.push(e); }); });
     (map.unfiled || []).forEach(function (e) { out.push(e); });
     return out;
   }
@@ -285,6 +319,12 @@
       folders: m.folders.map(function (f) {
         return { name: f.name, collapsed: !!f.collapsed, files: f.files.map(node) };
       }),
+      projects: m.projects.map(function (p) {
+        return {
+          name: p.name, dir: toAbs(dir, p.dir), color: p.color,
+          collapsed: !!p.collapsed, files: p.files.map(node)
+        };
+      }),
       unfiled: m.unfiled.map(node),
       missing: missing
     };
@@ -297,6 +337,12 @@
     var hit = null;
     (map.folders || []).forEach(function (f) {
       f.files = (f.files || []).filter(function (e) {
+        if (!hit && pathKey(e) === k) { hit = e; return false; }
+        return true;
+      });
+    });
+    (map.projects || []).forEach(function (p) {
+      p.files = (p.files || []).filter(function (e) {
         if (!hit && pathKey(e) === k) { hit = e; return false; }
         return true;
       });
@@ -355,7 +401,8 @@
     var m = normalize(map);
     var n = str(name).trim();
     if (!n) return { ok: false, reason: 'EMPTY_NAME' };
-    if (m.folders.some(function (f) { return f.name === n; })) return { ok: false, reason: 'EXISTS', map: m };
+    if (m.folders.some(function (f) { return f.name === n; }) ||
+        m.projects.some(function (p) { return p.name === n; })) return { ok: false, reason: 'EXISTS', map: m };
     m.folders.push({ name: n, collapsed: false, files: [] });
     return { ok: true, map: m };
   }
@@ -368,7 +415,8 @@
     for (var i = 0; i < m.folders.length; i++) if (m.folders[i].name === oldName) { hit = m.folders[i]; break; }
     if (!hit) return { ok: false, reason: 'NO_FOLDER', map: m };
     if (n === oldName) return { ok: true, map: m };
-    if (m.folders.some(function (f) { return f.name === n; })) return { ok: false, reason: 'EXISTS', map: m };
+    if (m.folders.some(function (f) { return f.name === n; }) ||
+        m.projects.some(function (p) { return p.name === n; })) return { ok: false, reason: 'EXISTS', map: m };
     hit.name = n;
     return { ok: true, map: m };
   }
@@ -395,9 +443,112 @@
     return { ok: true, map: m };
   }
 
+  /* ---------- 项目（S2.6） ----------
+   * 项目 = 磁盘上一个真实文件夹 + 挂在它名下的若干 .http。
+   * 与 folders 的区别：folders 纯逻辑分组、不碰磁盘；projects 有 dir，
+   * 新建时 ensureDir 真建目录，导入时 listFiles 扫出目录里的 .http 自动关联。
+   * 文件的登记形态、去重、路径归一对两者完全一致。 */
+
+  function projectOf(map, entry) {
+    var k = pathKey(entry);
+    var hit = (map.projects || []).find(function (p) {
+      return (p.files || []).some(function (e) { return pathKey(e) === k; });
+    });
+    return hit ? hit.name : null;
+  }
+
+  function nextColor(map) {
+    var n = (map.projects || []).length;
+    return COLORS[n % COLORS.length];
+  }
+
+  function addProject(map, name, dir, color) {
+    var m = normalize(map);
+    var n = str(name).trim();
+    var d = str(dir).trim();
+    if (!n) return { ok: false, reason: 'EMPTY_NAME', map: m };
+    if (!d) return { ok: false, reason: 'EMPTY_DIR', map: m };
+    if (m.projects.some(function (p) { return p.name === n; })) return { ok: false, reason: 'EXISTS', map: m };
+    if (m.folders.some(function (f) { return f.name === n; })) return { ok: false, reason: 'FOLDER_EXISTS', map: m };
+    m.projects.push({ name: n, dir: d, color: colorOf(color || nextColor(m)), collapsed: false, files: [] });
+    return { ok: true, map: m };
+  }
+
+  function renameProject(map, oldName, newName) {
+    var m = normalize(map);
+    var n = str(newName).trim();
+    if (!n) return { ok: false, reason: 'EMPTY_NAME', map: m };
+    var hit = null;
+    for (var i = 0; i < m.projects.length; i++) if (m.projects[i].name === oldName) { hit = m.projects[i]; break; }
+    if (!hit) return { ok: false, reason: 'NO_PROJECT', map: m };
+    if (n === oldName) return { ok: true, map: m };
+    if (m.projects.some(function (p) { return p.name === n; }) ||
+        m.folders.some(function (f) { return f.name === n; })) return { ok: false, reason: 'EXISTS', map: m };
+    hit.name = n;
+    return { ok: true, map: m };
+  }
+
+  /* 删项目只摘登记：里面的文件退回根，磁盘上的文件夹与 .http 一个都不动 */
+  function removeProject(map, name) {
+    var m = normalize(map);
+    var hit = null;
+    m.projects = m.projects.filter(function (p) {
+      if (!hit && p.name === name) { hit = p; return false; }
+      return true;
+    });
+    if (!hit) return { ok: false, reason: 'NO_PROJECT', map: m };
+    m.unfiled = m.unfiled.concat(hit.files);
+    return { ok: true, map: m, moved: hit.files.length, dir: hit.dir };
+  }
+
+  function setProjectCollapsed(map, name, collapsed) {
+    var m = normalize(map);
+    var hit = (m.projects || []).find(function (p) { return p.name === name; });
+    if (!hit) return { ok: false, reason: 'NO_PROJECT', map: m };
+    hit.collapsed = !!collapsed;
+    return { ok: true, map: m };
+  }
+
+  function setProjectColor(map, name, color) {
+    var m = normalize(map);
+    var hit = (m.projects || []).find(function (p) { return p.name === name; });
+    if (!hit) return { ok: false, reason: 'NO_PROJECT', map: m };
+    hit.color = colorOf(color);
+    return { ok: true, map: m };
+  }
+
+  function moveToProject(map, entry, projectName, index) {
+    var m = normalize(map);
+    var hit = detach(m, entry);
+    if (!hit) return { ok: false, reason: 'NOT_REGISTERED' };
+    var p = (m.projects || []).find(function (x) { return x.name === projectName; });
+    if (!p) return { ok: false, reason: 'NO_PROJECT' };
+    var at = (index == null || index < 0 || index > p.files.length) ? p.files.length : index;
+    p.files.splice(at, 0, hit);
+    return { ok: true, map: m };
+  }
+
+  /* 把磁盘上一个 .http 关联到项目：已在别处登记就先摘掉，再挂到项目末尾。
+   * 这是「新建项目后一条一条手动关联」和「导入项目自动关联全部」的共同入口。 */
+  function registerProject(map, dir, absPath, projectName, index) {
+    var m = normalize(map);
+    var p = (m.projects || []).find(function (x) { return x.name === projectName; });
+    if (!p) return { ok: false, reason: 'NO_PROJECT', map: m };
+    var entry = toEntry(dir, absPath);
+    var k = pathKey(toAbs(dir, entry));
+    entries(m).slice().forEach(function (e) {
+      if (pathKey(toAbs(dir, e)) === k) detach(m, e);
+    });
+    var at = (index == null || index < 0 || index > p.files.length) ? p.files.length : index;
+    p.files.splice(at, 0, entry);
+    return { ok: true, map: m, added: true, entry: entry };
+  }
+
   var api = {
     FILE: FILE,
     VERSION: VERSION,
+    COLORS: COLORS,
+    colorOf: colorOf,
     blank: blank,
     normalize: normalize,
     load: load,
@@ -418,6 +569,15 @@
     renameFolder: renameFolder,
     removeFolder: removeFolder,
     setFolderCollapsed: setFolderCollapsed,
+    projectOf: projectOf,
+    nextColor: nextColor,
+    addProject: addProject,
+    renameProject: renameProject,
+    removeProject: removeProject,
+    setProjectCollapsed: setProjectCollapsed,
+    setProjectColor: setProjectColor,
+    moveToProject: moveToProject,
+    registerProject: registerProject,
     baseName: baseName,
     stripExt: stripExt
   };

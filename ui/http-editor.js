@@ -1644,7 +1644,9 @@
       try {
         var r = await invoke('http/pickFile', { mode: mode, title: title, name: name, ext: 'http,rest' }, { timeoutMs: 600000 });
         if (r && r.path) return { path: r.path, dir: r.dir || dirOf(r.path), name: r.name || fileNameOf(r.path) };
-        if (r && r.cancelled) return { cancelled: true };
+        /* unavailable 要透传：调试宿主没有系统对话框时，调用方才知道该退回手填路径，
+         * 而不是把它当成「用户点了取消」直接收手。 */
+        if (r && r.cancelled) return { cancelled: true, unavailable: !!r.unavailable, error: r.error };
       } catch (e) {
         S.pickError = (e && e.message) || String(e);
         /* 调用挂了很久才报错 = 对话框很可能已经弹出来（用户正在里面选），

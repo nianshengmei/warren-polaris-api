@@ -16,6 +16,14 @@ DBX 插件 `com.warren.polaris.api` —— API 请求客户端（Rust sidecar �
 
 **v1.0.0：第一个正式版** —— 功能收口。这一版把侧栏顶部那排看不懂的图标（＋ / ↻ / ↧ / ↥）全删了，换成「折叠」「展开」两个纯前端开关（只改查看态，不写映射、不动文件）；`# @interface_id` / `# @file_id` 后面那串值改成倾斜 + 淡一档，跟键名拉开层次。另外 0.9.4 的结果文件回收也在里面：每个接口只留最近 10 份。
 
+**v1.2.12：侧栏可以新建「项目」—— 一个磁盘文件夹挂 N 个 .http** —— 项目与逻辑文件夹并列挂在 `wpa-workspace.json` 上，每项目一色：
+
+- **数据**：`ui/workspace-map.js` 的映射新增 `projects:[{name,dir,color,collapsed,files}]`，与 `folders` / `unfiled` 共用路径归一与全局去重；`entries` / `resolve` / `stringify` 全部纳入，旧映射自动补空数组。新增 `addProject` / `registerProject` / `moveToProject` / `setProjectColor` 等纯函数，`tools/map.test.mjs` 29 项。
+- **新建 vs 导入**：侧栏底部「＋ 新建项目」输入名字后用 `http/ensureDir` 在资源目录下建同名文件夹，得到空项目，之后用项目头的 ＋ 一条条关联 .http（系统选择器，没有对话框时退回填路径）；「＋ 导入项目」填已有文件夹路径，`http/listFiles` 递归扫出所有 .http / .rest 一次性自动关联，含子目录。
+- **样式**：项目节点用 `--pc` 项目色做左边框、项目体竖线、菱形图标与项目名颜色，和普通文件夹一眼可分；点 ◑ 从 6 色调色板切换并写回 json；折叠、重命名、删除（文件退回根、磁盘一个字节不动）都在项目头。
+- **拖拽**：已有文件可以直接拖到项目头或项目体完成关联，项目内文件也能互相排序，统一走 `applyFileMove` 的 project 分支。
+- **验收**：`verify-ui/check-project.mjs` 55 项真 Chrome（第一层 .http / 文件夹 / 项目并存、新建真建目录、两条关联链路、换色折叠、导入含子目录、删除不删文件），`tools/verify.mjs` 82 项护栏，`tools/all.mjs` 19/19，11 组真浏览器回归全绿。
+
 **v1.2.11：.http 的改动直接同步到接口页面，不再跳出「加载磁盘版本」** —— 单机单用户，同时间只有自己控制，`.http` 文件是唯一真源：
 
 - **同步口径**：`syncTabsWithDocs` 不再区分干净 / 脏 tab，扫到文件变了就把磁盘那一段直接灌回 tab（含方法、URL、名字、头、体）、清掉草稿标记并对齐 `baseMtime`；tab 上的 ⚠ 记号与「加载磁盘版本 / 保留我的并覆盖 / 稍后」冲突栏一并移除，`renderConflictBar` 只保留身份接回提示条的挂载点。
