@@ -9,7 +9,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const VERSION = '1.2.12';
+const VERSION = '1.2.13';
 let pass = 0;
 function ok(name, fn) { fn(); pass++; console.log('  ok  ' + name); }
 function read(p) { return fs.readFileSync(path.join(root, p), 'utf8'); }
@@ -1349,6 +1349,50 @@ ok('1.2.12：侧栏项目 = 磁盘文件夹 + json 登记 + 独立配色', () =>
   assert(fs.existsSync(path.join(root, 'verify-ui', 'check-project.mjs')), '缺项目真浏览器用例');
   assert(read('verify-ui/README.md').includes('check-project.mjs'), '用例要列进清单');
   assert(read('verify-ui/package.json').includes('check:project'), '用例要登记进 package.json');
+});
+
+ok('1.2.13：一键导出接口文档（.http → 纯 Markdown）', () => {
+  const doc = read('ui/http-doc.js'), app = read('ui/app.js'), html = read('ui/index.html');
+  assert(/root\.POLARIS_DOC = api/.test(doc) && /module\.exports/.test(doc), 'http-doc.js 要是可 require 的纯函数模块');
+  assert(!/DBX\.invoke|document\.|window\.fetch/.test(doc), '格式化层不许碰宿主与 DOM');
+  ['formatDoc', 'formatFile', 'formatRequest', 'normalizeFile', 'normalizeFiles',
+   'countRequests', 'groupRequests', 'cell', 'fence', 'headerRows', 'langOf', 'docFileName'].forEach(k => {
+    assert(doc.includes('function ' + k + '('), 'http-doc.js 缺 ' + k);
+    assert(doc.includes(k + ': ' + k), k + ' 没导出');
+  });
+  assert(/return 'api_' \+ stamp\(at\) \+ '\.md'/.test(doc), '文件名要是 api_{时间}.md');
+  assert(doc.includes("replace(/\\|/g, '\\\\|')"), '表格单元格要转义竖线');
+  assert(/Math\.max\(3, longest \+ 1\)/.test(doc), '代码围栏要盖过正文里的反引号');
+  assert(/@tag 是集合级作用域|按首次出现顺序分组/.test(doc), '分组要按 @tag 首次出现顺序');
+  assert(/响应状态与 schema 不在源码中/.test(doc), '不许编造源码里没有的响应信息');
+
+  assert(/<script src="\.\/http-doc\.js"><\/script>/.test(html), 'index.html 要加载 http-doc.js');
+  assert(html.indexOf('src="./http-export.js"') < html.indexOf('src="./http-doc.js"') &&
+         html.indexOf('src="./http-doc.js"') < html.indexOf('src="./app.js"'),
+    '脚本顺序：http-export.js → http-doc.js → app.js');
+  assert(/id="exportDocBtn"/.test(html), '顶栏缺接口文档按钮');
+  assert(/api_\{时间\}\.md/.test(html), '按钮说明要写清产物文件名');
+
+  assert(app.includes('async function doExportDoc('), 'app.js 缺 doExportDoc');
+  const seg = app.slice(app.indexOf('async function doExportDoc'), app.indexOf('/* ===================== 响应工具按钮'));
+  assert(seg.includes('DOCS.store.read(g.path)') && seg.includes('H.parseHttpFile'), '要重读 .http 真源再解析，不能用投影');
+  assert(seg.includes('D.formatDoc(files)'), '格式化交给纯函数');
+  assert(/mode:'save'/.test(seg) && seg.includes("ext:'md'"), '另存为必须是 md');
+  const iPick = seg.indexOf('http/pickFile'), iWrite = seg.indexOf('http/writeFile');
+  assert(iPick >= 0 && iWrite > iPick, '必须先选地址再写文件');
+  assert(/p\.cancelled\|\|!p\.path/.test(seg), '取消/无路径时不写文件');
+  assert(!/a\.download|createObjectURL/.test(seg), '不许偷换成浏览器下载');
+  assert(/\$\('#exportDocBtn'\)/.test(app), '按钮要绑到 doExportDoc');
+
+  /* 纯 Markdown：包里不许多出 vendor 目录，也不许拉 CDN */
+  const pack = read('dbx-plugin.toml');
+  assert(/include = \["assets", "ui", "LICENSE", "NOTICE"\]/.test(pack), '打包白名单不许为渲染器扩容');
+  assert(!/unpkg|jsdelivr|cdn\.redoc|@scalar|rapidoc|redoc\.standalone/.test(doc + app + html), '不许引入文档渲染器 / CDN');
+
+  assert(read('tools/all.mjs').includes('tools/doc.test.mjs'), 'doc.test.mjs 要登记进 all.mjs');
+  assert(fs.existsSync(path.join(root, 'verify-ui', 'check-doc.mjs')), '缺接口文档真浏览器用例');
+  assert(read('verify-ui/README.md').includes('check-doc.mjs'), '用例要列进清单');
+  assert(read('verify-ui/package.json').includes('check:doc'), '用例要登记进 package.json');
 });
 
 console.log('\n' + pass + ' checks passed');

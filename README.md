@@ -16,6 +16,12 @@ DBX 插件 `com.warren.polaris.api` —— API 请求客户端（Rust sidecar �
 
 **v1.0.0：第一个正式版** —— 功能收口。这一版把侧栏顶部那排看不懂的图标（＋ / ↻ / ↧ / ↥）全删了，换成「折叠」「展开」两个纯前端开关（只改查看态，不写映射、不动文件）；`# @interface_id` / `# @file_id` 后面那串值改成倾斜 + 淡一档，跟键名拉开层次。另外 0.9.4 的结果文件回收也在里面：每个接口只留最近 10 份。
 
+**v1.2.13：一键导出接口文档（.http → 纯 Markdown）** —— 工作区里已挂载的 .http 直接变成一份 `api_{时间}.md`，零 vendor、包体不变：
+
+- **纯函数**：新增 `ui/http-doc.js`（挂 `window.POLARIS_DOC`，Node 可 require），把 `.http` 解析结果格式化成 Markdown：按文件分节、按 `@tag` 首次出现顺序分组，每个接口写方法、URL、接口 ID、请求头表格、请求体代码块、文件变量表与预请求/响应脚本；表格单元格转义竖线与换行，代码围栏长度自适应正文里的反引号串，`{{var}}` 原样保留不代值。源码里没有的响应状态与 schema 一律不编造。
+- **一键导出**：顶栏「▤ 接口文档」→ 逐个重读 `state.collections` 里的文件走 `POLARIS_HTTP.parseHttpFile` 拿真源（不用表单投影，避免丢脚本与 warnings）→ `formatDoc` → `http/pickFile(mode:'save',ext:'md')` → `http/writeFile`；取消就一个字节都不写。没有新增 Rust 命令，也没动 `dbx-plugin.toml` 的打包白名单。
+- **验收**：`tools/doc.test.mjs` 21 项（含真实 fixture 集成）、`tools/verify.mjs` 83 项新增 1.2.13 组并禁止引入渲染器/CDN、`verify-ui/check-doc.mjs` 26 项真 Chrome（结构、转义、脚本、分组、取消不写、无外链），`tools/all.mjs` 20/20，12 组真浏览器回归全绿。
+
 **v1.2.12：侧栏可以新建「项目」—— 一个磁盘文件夹挂 N 个 .http** —— 项目与逻辑文件夹并列挂在 `wpa-workspace.json` 上，每项目一色：
 
 - **数据**：`ui/workspace-map.js` 的映射新增 `projects:[{name,dir,color,collapsed,files}]`，与 `folders` / `unfiled` 共用路径归一与全局去重；`entries` / `resolve` / `stringify` 全部纳入，旧映射自动补空数组。新增 `addProject` / `registerProject` / `moveToProject` / `setProjectColor` 等纯函数，`tools/map.test.mjs` 29 项。

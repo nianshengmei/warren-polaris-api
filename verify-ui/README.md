@@ -51,8 +51,9 @@ npm run check:render
 | `check-export.mjs` | 导出最近 10 次调用：面板只列 10 条且默认全选、全选/清空/逐条勾；另存为 `history_{时间}.txt` 后请求与响应字段完整；取消另存为不写文件 |
 | `check-live-sync.mjs` | `.http` 改完直接同步到接口页面：干净 tab 与有草稿的脏 tab 都以文件为准，外部改盘自动采用较新内容；全程没有冲突栏、覆盖/载入按钮与 ⚠ 记号 |
 | `check-project.mjs` | 侧栏项目：第一层 .http / 文件夹 / 项目并存且项目有独立配色；新建项目真建目录并写进 `wpa-workspace.json`，系统选择器与填路径两条手动关联链路、换色、折叠落盘；导入项目递归扫目录自动全挂（含子目录），删除项目只摘登记、文件退回根 |
+| `check-doc.mjs` | 一键导出接口文档：顶栏按钮把工作区 .http 导成 `api_{时间}.md`，按文件与 `@tag` 分节，含方法/URL/头/体/变量/接口 ID/脚本且原样保留 `{{var}}`；不编造响应状态、不引渲染器与外链；取消另存为一个字节都不写 |
 
-`check-dup-save` / `check-ensure-ids` / `check-editor-split` / `check-rename` / `check-export` / `check-live-sync` / `check-project` 需要先起 dev-server（它把 `invoke`
+`check-dup-save` / `check-ensure-ids` / `check-editor-split` / `check-rename` / `check-export` / `check-live-sync` / `check-project` / `check-doc` 需要先起 dev-server（它把 `invoke`
 落到真实文件系统与真实网络）：
 
 ```bash
@@ -65,6 +66,7 @@ node verify-ui/check-rename.mjs
 node verify-ui/check-export.mjs
 node verify-ui/check-live-sync.mjs
 node verify-ui/check-project.mjs
+node verify-ui/check-doc.mjs
 ```
 
 `check-render` / `check-method-xss` / `check-body-switch` / `check-dup-id` 用 `file://` 打开

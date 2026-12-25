@@ -26,6 +26,7 @@ const files = [
   'tools/cancel.test.mjs',
   'tools/json-hl.test.mjs',
   'tools/export.test.mjs',
+  'tools/doc.test.mjs',
 ];
 
 let failed = 0;

@@ -9,7 +9,8 @@
     "check:rename": "node check-rename.mjs",
     "check:export": "node check-export.mjs",
     "check:live-sync": "node check-live-sync.mjs",
-    "check:project": "node check-project.mjs"
+    "check:project": "node check-project.mjs",
+    "check:doc": "node check-doc.mjs"
   },
   "dependencies": {
     "playwright-core": "^1.65.1"

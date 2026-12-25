@@ -3312,6 +3312,39 @@ async function doExportHistory(items,close,go,count){
   }catch(e){ restore(''); setStatus('写入失败：'+String((e&&e.message)||e),'err'); }
 }
 
+/* ===================== 导出接口文档（.http → Markdown） =====================
+ * 数据源是 .http 文件本身：逐个重读已挂载文件再走 POLARIS_HTTP.parseHttpFile，
+ * 不用 state.collections 的投影（那边为表单丢了 preScript/postScript/warnings）。
+ * 格式化规则全在 ui/http-doc.js；纯 Markdown、不引入任何渲染器 / vendor bundle。
+ * 保存位置**强制**由 http/pickFile(mode:save) 选，取消就不写文件。
+ */
+async function doExportDoc(){
+  const D=window.POLARIS_DOC, H=window.POLARIS_HTTP;
+  if(!D||!H||!DOCS||!DOCS.store||!DBX||!DBX.invoke){ setStatus('当前环境不能导出接口文档','err'); return; }
+  const groups=(state.collections||[]).filter(g=>g&&g.path);
+  if(!groups.length){ setStatus('工作区里没有已挂载的 .http 文件','warn'); return; }
+  const files=[]; let failed=0;
+  for(const g of groups){
+    try{
+      const rd=await DOCS.store.read(g.path);
+      const p=H.parseHttpFile(String((rd&&rd.text)||''),{fileName:STORE.baseName(g.path)});
+      files.push({ name:g.name||STORE.baseName(g.path), path:g.path, parsed:p });
+    }catch(e){ failed++; }
+  }
+  if(!files.length){ setStatus('读不到任何 .http 文件内容','err'); return; }
+  const text=D.formatDoc(files);
+  const name=D.docFileName();
+  /* 强制选地址：没有对话框结果就一个字节都不写 */
+  let p;
+  try{ p=await DBX.invoke('http/pickFile',{mode:'save',title:'导出接口文档（.md）',name:name,ext:'md'},{timeoutMs:600000}); }
+  catch(e){ setStatus('选择保存位置失败：'+String((e&&e.message)||e),'err'); return; }
+  if(!p||p.cancelled||!p.path){ setStatus('已取消导出（未选保存位置）','warn'); return; }
+  try{
+    await DBX.invoke('http/writeFile',{path:p.path,content:text});
+    setStatus('已导出接口文档：'+D.countRequests(files)+' 个接口 → '+p.path+(failed?'（'+failed+' 个文件读取失败已跳过）':''),'ok');
+  }catch(e){ setStatus('写入失败：'+String((e&&e.message)||e),'err'); }
+}
+
 /* ===================== 响应工具按钮 ===================== */
 function downloadResp(){ const t=activeTab(); const r=t.response; if(!r||r.error)return; const d=getDrilled(t); let name='response'; try{ const u=new URL(r.url); name=(u.pathname.split('/').pop()||'response'); }catch(e){} let blobUrl,revoke=false; if(r.isBinary&&r.blobUrl&&!t.respPath){ blobUrl=r.blobUrl; } else { const text=d.hasJSON?JSON.stringify(d.data,null,2):r.text; if(!/\./.test(name)) name+= d.hasJSON?'.json':/html/.test(r.contentType)?'.html':'.txt'; blobUrl=URL.createObjectURL(new Blob([text],{type:r.contentType||'text/plain'})); revoke=true; } const a=el('a'); a.href=blobUrl; a.download=name; a.click(); if(revoke)setTimeout(()=>URL.revokeObjectURL(blobUrl),1000); setStatus('已下载 '+name,'ok'); }
 
@@ -3323,6 +3356,7 @@ function bindEvents(){
   const cb=$('#curlBtn'); if(cb) cb.onclick=()=>copy(toCurl(activeTab(), resolveVars),'cURL 已复制');
   const ci=$('#curlImportBtn'); if(ci) ci.onclick=toggleImportMenu;
   const eh=$('#exportHistoryBtn'); if(eh) eh.onclick=()=>openExportModal();
+  const ed=$('#exportDocBtn'); if(ed) ed.onclick=()=>doExportDoc();
   const cr=$('#copyResBtn'); if(cr) cr.onclick=()=>{ const t=activeTab(); const d=getDrilled(t); if(!t.response||t.response.error)return; copy(d.hasJSON?JSON.stringify(d.data,null,2):(t.response.text||''),'已复制'); };
   const dl=$('#dlBtn'); if(dl) dl.onclick=downloadResp;
   const wr=$('#wrapBtn'); if(wr) wr.onclick=()=>{ const on=toggleRawWrap(); $('#wrapBtn').style.color=on?'var(--brand)':''; renderRespBody(); };
