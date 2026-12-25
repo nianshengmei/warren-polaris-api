@@ -31,4 +31,6 @@
 
 ## 四、产物与当前状态
 
-（待发版后补）
+- tag `v1.2.13`（annotated `8c71e6c` → `ca50890`），release 496864144；cross-platform #80（run 51712161433）三平台绿，发布构建 #43（run 51713016602）`success`。首跑里 `Build darwin-arm64` 因 runner 排队 15 分钟被取消、发布资产 job 随之跳过，重跑失败 job 后五个构建 job 与发布资产 job 全部 success，没有改动代码或 tag。
+- 6 个资产齐全；5 个 target 的 sha256 / size 与 `release-candidates.json`（1836 字节）逐项一致；windows 包 1971028 字节、sha256 `cec2799f…d9c4e`，已留一份在 `dist/`。包内 25 个文件（比上一版只多 `ui/http-doc.js`）、`manifest.json` 报 1.2.13、`checksums.json` 24 项全部对上；包内 `ui/index.html` 带 `#exportDocBtn` 与 `http-doc.js`、`ui/app.js` 带 `doExportDoc`、`ui/http-doc.js` 带 `formatDoc`，全包没有渲染器、CDN 或 vendor 目录，验收脚本未打包。
+- 仍是 misxzaiz/polaris-api v0.2.0 的派生（Apache-2.0），`LICENSE` / `NOTICE` 在包根，无新增依赖；版本只升 patch。
